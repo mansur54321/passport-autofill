@@ -1,0 +1,12 @@
+Tesseract.js runtime assets
+
+- `worker.min.js`: Tesseract.js 5.1.1, Apache License 2.0.
+- `tesseract-core*`: tesseract.js-core 5.1.1, Apache License 2.0.
+- `lang/eng.traineddata.gz`: @tesseract.js-data/eng 1.0.0, MIT License.
+
+Source packages: https://www.npmjs.com/package/tesseract.js,
+https://www.npmjs.com/package/tesseract.js-core, and
+https://www.npmjs.com/package/@tesseract.js-data/eng.
+
+Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+MIT text for trained data: `eng-traineddata.LICENSE`.

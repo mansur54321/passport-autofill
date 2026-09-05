@@ -1,13 +1,13 @@
 # Build Instructions
 
 ## Chrome / Edge (Chromium)
-Use `manifest.json` as is.
+Use the generated `dist/chrome/` build. The source manifest uses Firefox background scripts and must not be installed unchanged in Chrome.
 
 ### Install:
 1. Open `chrome://extensions/`
 2. Enable "Developer mode"
 3. Click "Load unpacked"
-4. Select the extension folder
+4. Select the extracted Chrome release folder, or `dist/chrome/` after building from source
 
 ### Build:
 ```bash
@@ -42,7 +42,7 @@ node build.js
 
 ## Firefox differences from Chrome
 - `background.scripts` instead of `background.service_worker`
-- No `webNavigation` permission (handled gracefully)
+- `webNavigation` permission is used to retry injection after SPA navigation
 - `optional_permissions` instead of `optional_host_permissions`
 - `scripting.executeScript` uses promises (handled with fallback)
 - `importScripts` not available (loaded via `background.scripts` array)

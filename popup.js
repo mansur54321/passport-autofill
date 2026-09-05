@@ -5,6 +5,91 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 (function() {
     'use strict';
 
+    var TEMPLATE_INPUTS = {
+        surname: 'tplSurname', name: 'tplGivenName', number: 'tplPassport',
+        documentType: 'tplDocumentType', nationality: 'tplNationality', iin: 'tplIIN',
+        birthDate: 'tplBirth', issueDate: 'tplIssue', validDate: 'tplValid',
+        authority: 'tplAuthority', gender: 'tplGender', email: 'tplEmail', phone: 'tplPhone'
+    };
+    var TEMPLATE_FIELDS = ['id', 'templateName'].concat(Object.keys(TEMPLATE_INPUTS));
+    var templateUploadId = 0;
+    var toolsUploadId = 0;
+    var IMPORT_RULES = {
+        defaultEmail: 'string', defaultPhone: 'string', autoFill: 'boolean', language: 'language',
+        rateSource: 'rateSource', touristTemplates: 'templates'
+    };
+
+    function normalizeTemplate(template) {
+        template = template || {};
+        var oldSchema = !template.templateName && (template.givenName !== undefined || template.passport !== undefined);
+        var normalized = {};
+        TEMPLATE_FIELDS.forEach(function(key) {
+            var value;
+            if (key === 'templateName') value = template.templateName || (oldSchema ? template.name : undefined);
+            else if (key === 'name') value = oldSchema ? template.givenName : template.name;
+            else if (key === 'number') value = template.number !== undefined ? template.number : template.passport;
+            else if (key === 'nationality') value = template.nationality === undefined ? 'KAZ' : template.nationality;
+            else value = template[key];
+            if (value !== undefined) normalized[key] = value;
+        });
+        return normalized;
+    }
+
+    function sanitizeImport(data) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+        var clean = {};
+        var rateSources = ['nbkz', 'auto', 'fstravel', 'kompastour', 'kazunion', 'joinup', 'anex', 'selfie'];
+        for (var key in IMPORT_RULES) {
+            if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
+            var value = data[key];
+            var rule = IMPORT_RULES[key];
+            if (rule === 'string' && typeof value === 'string' && value.length <= 500) clean[key] = value;
+            else if (rule === 'boolean' && typeof value === 'boolean') clean[key] = value;
+            else if (rule === 'language' && (value === 'ru' || value === 'en')) clean[key] = value;
+            else if (rule === 'rateSource' && rateSources.includes(value)) clean[key] = value;
+            else if (rule === 'domains' && Array.isArray(value) && value.length <= 100 && value.every(function(v) {
+                return v && /^\*:\/\/(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*\/\*$/.test(v.pattern) && ['fstravel', 'kompastour', 'kazunion', 'joinup', 'anex', 'selfie', 'pegast', 'sanat', 'abk'].includes(v.siteId);
+            })) {
+                clean[key] = value.map(function(v) { return { pattern: v.pattern, siteId: v.siteId }; });
+            } else if (rule === 'templates' && Array.isArray(value) && value.length <= 200 && value.every(function(v) {
+                if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+                var template = normalizeTemplate(v);
+                return typeof template.id === 'string' && template.id.trim().length > 0 &&
+                    typeof template.templateName === 'string' && template.templateName.trim().length > 0 &&
+                    Object.keys(template).every(function(field) {
+                        return typeof template[field] === 'string' && template[field].length <= 500;
+                    });
+            })) {
+                clean[key] = value.map(normalizeTemplate);
+            } else return null;
+        }
+        return clean;
+    }
+
+    function calculateAgeValue(dateStr, now, parser) {
+        var birthDate = parser.parseDate(dateStr);
+        if (!birthDate || birthDate > now) return null;
+        var years = now.getFullYear() - birthDate.getFullYear();
+        var months = now.getMonth() - birthDate.getMonth();
+        var days = now.getDate() - birthDate.getDate();
+        if (days < 0) { months--; days += new Date(now.getFullYear(), now.getMonth(), 0).getDate(); }
+        if (months < 0) { years--; months += 12; }
+        return { years: years, months: months, days: days };
+    }
+
+    function populateTemplateFields(parsed, targetDocument) {
+        Object.keys(TEMPLATE_INPUTS).forEach(function(field) {
+            targetDocument.getElementById(TEMPLATE_INPUTS[field]).value = parsed[field] || '';
+        });
+    }
+
+    if (typeof self !== 'undefined') self.PassportPopupUtils = {
+        normalizeTemplate: normalizeTemplate,
+        sanitizeImport: sanitizeImport,
+        calculateAge: calculateAgeValue,
+        populateTemplateFields: populateTemplateFields
+    };
+
     /* ==================== SEASONAL THEME ==================== */
 
     function applySeasonalTheme() {
@@ -58,11 +143,11 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             if (res.defaultEmail) document.getElementById('email').value = res.defaultEmail;
             if (res.defaultPhone) document.getElementById('phone').value = res.defaultPhone;
             document.getElementById('autoFill').checked = res.autoFill || false;
-            var lang = res.language || 'ru';
+            var lang = res.language === 'en' ? 'en' : 'ru';
             setLang(lang);
             document.getElementById('langRu').classList.toggle('active', lang === 'ru');
             document.getElementById('langEn').classList.toggle('active', lang === 'en');
-            if (res.rateSource) document.getElementById('rateSourceSelect').value = res.rateSource;
+            renderRateViews();
         });
         document.getElementById('version').textContent = chrome.runtime.getManifest().version;
         loadUpdateStatus();
@@ -178,6 +263,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
         var defaults = [
             '*://*.fstravel.asia/*', '*://*.fstravel.com/*',
+            '*://*.fstravel.kz/*', '*://*.fstravel.by/*',
             '*://*.kompastour.kz/*', '*://*.kompastour.com/*',
             '*://*.kazunion.com/*',
             '*://*.joinup.kz/*', '*://*.anextour.kz/*',
@@ -211,16 +297,26 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var pattern = document.getElementById('newDomainPattern').value.trim();
         var siteId = document.getElementById('newDomainSite').value;
 
-        if (!pattern || !/^\*:\/\/[^/]+\/\*$/.test(pattern)) {
-            showMsg(t('invalid_pattern'), 'error');
-            return;
-        }
+        chrome.runtime.sendMessage({ action: 'validateDomain', pattern: pattern }, function(validation) {
+            if (!validation || !validation.valid) {
+                showMsg((validation && validation.error) || t('invalid_pattern'), 'error');
+                return;
+            }
+            saveDomain(validation.pattern, siteId);
+        });
+    }
 
+    function saveDomain(pattern, siteId) {
         chrome.runtime.sendMessage({ action: 'addDomain', domain: { pattern: pattern, siteId: siteId } }, function(res) {
             if (res && res.success) {
                 document.getElementById('newDomainPattern').value = '';
                 renderDomains(res.domains);
                 showMsg(t('domain_added'), 'success');
+            } else if (res && res.code === 'permission_required') {
+                chrome.permissions.request({ origins: [res.origin] }, function(granted) {
+                    if (granted) saveDomain(pattern, siteId);
+                    else showMsg(t('permission_required'), 'error');
+                });
             } else if (res) {
                 showMsg(res.error || t('already_exists'), 'error');
             }
@@ -245,10 +341,11 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         }
 
         var html = '';
+        templates = templates.map(normalizeTemplate);
         templates.forEach(function(tpl) {
             html += '<div class="template-item" data-id="' + escapeHtml(tpl.id) + '">';
-            html += '<div class="template-item-name">' + escapeHtml(tpl.name) + '</div>';
-            html += '<div class="template-item-info">' + escapeHtml(tpl.surname || '') + ' ' + escapeHtml(tpl.givenName || '') + ' | ' + escapeHtml(tpl.passport || '') + ' | IIN: ' + escapeHtml(tpl.iin || '') + '</div>';
+            html += '<div class="template-item-name">' + escapeHtml(tpl.templateName || '') + '</div>';
+            html += '<div class="template-item-info">' + escapeHtml(tpl.surname || '') + ' ' + escapeHtml(tpl.name || '') + ' | ' + escapeHtml(tpl.number || '') + ' | IIN: ' + escapeHtml(tpl.iin || '') + '</div>';
             html += '<div class="template-item-actions">';
             html += '<button class="secondary tpl-use-btn" data-id="' + escapeHtml(tpl.id) + '">' + escapeHtml(t('use')) + '</button>';
             html += '<button class="danger tpl-del-btn" data-id="' + escapeHtml(tpl.id) + '">' + escapeHtml(t('delete')) + '</button>';
@@ -282,49 +379,49 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var name = document.getElementById('tplName').value.trim();
         if (!name) { showMsg(t('template_name_required'), 'error'); return; }
 
-        var template = {
-            id: 'tpl_' + Date.now(),
-            name: name,
-            surname: document.getElementById('tplSurname').value.trim(),
-            givenName: document.getElementById('tplGivenName').value.trim(),
-            passport: document.getElementById('tplPassport').value.trim(),
-            iin: document.getElementById('tplIIN').value.trim(),
-            birthDate: document.getElementById('tplBirth').value.trim(),
-            validDate: document.getElementById('tplValid').value.trim(),
-            gender: document.getElementById('tplGender').value,
-            email: document.getElementById('tplEmail').value.trim(),
-            phone: document.getElementById('tplPhone').value.trim()
-        };
+        if (document.getElementById('saveTemplateBtn').disabled) return;
+        var template = { id: 'tpl_' + Date.now(), templateName: name };
+        Object.keys(TEMPLATE_INPUTS).forEach(function(field) {
+            template[field] = document.getElementById(TEMPLATE_INPUTS[field]).value.trim();
+        });
+        template.nationality = template.nationality.toUpperCase();
+        var validation = PassportParser.validatePassportData(template);
+        if (!validation.isValid) {
+            showMsg(validation.warnings.join('; '), 'error');
+            return;
+        }
 
         chrome.runtime.sendMessage({ action: 'saveTemplate', template: template }, function(res) {
             if (res && res.success) {
                 clearTemplateForm();
                 renderTemplates(res.templates);
-                showToast(t('template_saved'));
+                if (validation.warnings.length) showMsg(t('template_saved') + ': ' + validation.warnings.join('; '), 'info');
+                else showToast(t('template_saved'));
             } else {
-                showToast('Save failed: ' + (res ? res.error : 'unknown'));
+                showMsg((res && res.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'Save failed', 'error');
             }
         });
     }
 
     function clearTemplateForm() {
-        ['tplName','tplSurname','tplGivenName','tplPassport','tplIIN','tplBirth','tplValid','tplEmail','tplPhone'].forEach(function(id) {
-            document.getElementById(id).value = '';
-        });
-        document.getElementById('tplGender').value = '1';
+        templateUploadId++;
+        document.getElementById('tplName').value = '';
+        populateTemplateFields({}, document);
     }
 
     function useTemplate(template) {
         chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-            if (!tabs[0]) return;
+            if (!tabs[0]) { showMsg(t('no_form'), 'error'); return; }
             chrome.tabs.sendMessage(tabs[0].id, {
                 action: 'fillTemplate',
-                template: template
+                template: normalizeTemplate(template)
             }, function(response) {
-                if (response && response.success) {
+                if (response && response.pendingPreview) {
+                    showMsg('Подтвердите данные в окне на странице', 'info');
+                } else if (response && response.success) {
                     showToast(t('template_sent'));
                 } else {
-                    showToast(t('no_form'));
+                    showMsg((response && response.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || t('no_form'), 'error');
                 }
             });
         });
@@ -359,82 +456,41 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     async function parsePdfToTemplate(file) {
+        var uploadId = ++templateUploadId;
+        populateTemplateFields({}, document);
+        if (file.size > 25 * 1024 * 1024) {
+            document.getElementById('saveTemplateBtn').disabled = false;
+            showMsg('File is too large (25 MB max)', 'error');
+            return;
+        }
+        document.getElementById('saveTemplateBtn').disabled = true;
         try {
-            var fullText = '';
-            if (file.type.startsWith('image/')) {
-                // Image OCR
-                showToast('Scanning photo...');
-                var img = new Image();
-                img.src = await new Promise(function(resolve, reject) {
-                    var reader = new FileReader();
-                    reader.onload = function() { resolve(reader.result); };
-                    reader.onerror = reject;
-                    reader.readAsDataURL(file);
-                });
-                await new Promise(function(resolve, reject) { img.onload = resolve; img.onerror = reject; });
-                
-                if (typeof Tesseract === 'undefined') {
-                    var script = document.createElement('script');
-                    script.src = chrome.runtime.getURL('lib/tesseract.min.js');
-                    var scriptLoaded = new Promise(function(resolve, reject) { script.onload = resolve; script.onerror = reject; });
-                    document.head.appendChild(script);
-                    await scriptLoaded;
-                }
-                
-                var worker = await Tesseract.createWorker('eng');
-                var result = await worker.recognize(img);
-                await worker.terminate();
-                fullText = result.data.text;
-                URL.revokeObjectURL(img.src);
-            } else {
-                var pdfjs = window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib;
-                if (!pdfjs) {
-                    showToast('PDF library not loaded');
-                    return;
-                }
-                if (pdfjs.GlobalWorkerOptions) {
-                    pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdf.worker.min.js');
-                }
-                var arrayBuffer = await new Promise(function(resolve, reject) {
-                    var reader = new FileReader();
-                    reader.onload = function() { resolve(reader.result); };
-                    reader.onerror = reject;
-                    reader.readAsArrayBuffer(file);
-                });
-                var pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer), disableRange: true, disableStream: true, isEvalSupported: false }).promise;
-                try {
-                    var page = await pdf.getPage(1);
-                    var textContent = await page.getTextContent();
-                    fullText = textContent.items.map(function(item) { return item.str; }).join('\n');
-                } finally {
-                    if (pdf && typeof pdf.cleanup === 'function') await pdf.cleanup();
-                    if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
-                }
+            showMsg('Распознавание документа…', 'info');
+            var result = await DocumentReader.read(file, { pdfjs: window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib });
+            if (uploadId !== templateUploadId) return;
+            if (result.records.length !== 1) {
+                showMsg(result.records.length > 1 ? 'Multiple documents: choose one document file for a template' : 'No document data found', 'error');
+                return;
             }
-
-            var parsed = PassportParser.parse(fullText);
-
-            if (parsed.surname) document.getElementById('tplSurname').value = parsed.surname;
-            if (parsed.name) document.getElementById('tplGivenName').value = parsed.name;
-            if (parsed.number) document.getElementById('tplPassport').value = parsed.number;
-            if (parsed.iin) document.getElementById('tplIIN').value = parsed.iin;
-            if (parsed.birthDate) document.getElementById('tplBirth').value = parsed.birthDate;
-            if (parsed.validDate) document.getElementById('tplValid').value = parsed.validDate;
-            if (parsed.gender) document.getElementById('tplGender').value = parsed.gender;
+            var parsed = result.records[0];
+            populateTemplateFields(parsed, document);
 
             chrome.storage.local.get(['defaultEmail', 'defaultPhone'], function(res) {
+                if (uploadId !== templateUploadId) return;
                 if (res.defaultEmail) document.getElementById('tplEmail').value = res.defaultEmail;
                 if (res.defaultPhone) document.getElementById('tplPhone').value = res.defaultPhone;
             });
 
-            if (parsed.name || parsed.surname) {
-                showToast(t('saved'));
-            } else {
-                showMsg('PDF: no data found', 'error');
-            }
+            var validation = PassportParser.validatePassportData(parsed);
+            var warnings = Array.from(new Set((parsed.errors || []).concat(parsed.warnings || [], validation.warnings)));
+            if (result.skippedPages) warnings.push('Unrecognized pages: ' + result.skippedPages);
+            showMsg(warnings.length ? warnings.join('; ') : 'Проверьте данные перед сохранением', warnings.length ? 'error' : 'info');
         } catch (err) {
+            if (uploadId !== templateUploadId) return;
             console.error('[PassportAutoFill] Template PDF parse error:', err);
             showMsg('PDF parse error: ' + (err.message || ''), 'error');
+        } finally {
+            if (uploadId === templateUploadId) document.getElementById('saveTemplateBtn').disabled = false;
         }
     }
 
@@ -473,8 +529,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             '<div class="tool-result-data">' +
             '<dt>' + t('birth_date_short') + '</dt><dd>' + escapeHtml(info.birthDate) + '</dd>' +
             '<dt>' + t('gender') + '</dt><dd>' + escapeHtml(genderText) + '</dd>' +
-            '</div>' +
-            '<button class="copy-btn" onclick="navigator.clipboard.writeText(\'' + escapeHtml(info.birthDate) + '\')">' + t('copy') + '</button>';
+            '</div>';
+        appendCopyButton(result, info.birthDate);
     }
 
     function checkPassport() {
@@ -483,8 +539,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var country = document.getElementById('passportCountry').value;
         var dateStr = input.value.trim();
 
-        var parts = dateStr.split('.');
-        if (parts.length !== 3) {
+        if (!PassportParser.parseDate(dateStr)) {
             input.classList.add('error');
             result.className = 'tool-result show error';
             result.innerHTML = '<div class="tool-result-title">' + t('invalid_format') + '</div>DD.MM.YYYY';
@@ -512,30 +567,17 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var result = document.getElementById('ageResult');
         var dateStr = input.value.trim();
 
-        var parts = dateStr.split('.');
-        if (parts.length !== 3) {
-            input.classList.add('error');
-            result.className = 'tool-result show error';
-            result.innerHTML = '<div class="tool-result-title">' + t('invalid_format') + '</div>DD.MM.YYYY';
-            return;
-        }
-
-        var birthDate = new Date(parts[2], parts[1] - 1, parts[0]);
         var now = new Date();
-
-        if (isNaN(birthDate.getTime())) {
+        var age = calculateAgeValue(dateStr, now, PassportParser);
+        if (!age) {
             input.classList.add('error');
             result.className = 'tool-result show error';
             result.innerHTML = '<div class="tool-result-title">' + t('invalid_format') + '</div>';
             return;
         }
-
-        var years = now.getFullYear() - birthDate.getFullYear();
-        var months = now.getMonth() - birthDate.getMonth();
-        var days = now.getDate() - birthDate.getDate();
-
-        if (days < 0) { months--; days += new Date(now.getFullYear(), now.getMonth(), 0).getDate(); }
-        if (months < 0) { years--; months += 12; }
+        var years = age.years;
+        var months = age.months;
+        var days = age.days;
 
         var category = years >= 18 ? t('adult') : (years >= 2 ? t('child') : t('infant'));
         var categoryClass = years >= 18 ? 'success' : (years >= 2 ? 'warning' : 'info');
@@ -584,8 +626,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         input.classList.add('success');
         result.className = 'tool-result show success';
         result.innerHTML = '<div class="tool-result-title">' + t('result') + '</div>' +
-            '<div style="font-size:13px;font-weight:600;margin:6px 0;">' + escapeHtml(upper) + '</div>' +
-            '<button class="copy-btn" onclick="navigator.clipboard.writeText(\'' + escapeHtml(upper).replace(/'/g, "\\'") + '\')">' + t('copy') + '</button>';
+            '<div style="font-size:13px;font-weight:600;margin:6px 0;">' + escapeHtml(upper) + '</div>';
+        appendCopyButton(result, upper);
     }
 
     function copyDefaultEmail() {
@@ -612,25 +654,66 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
     /* ==================== CURRENCY RATES ==================== */
 
-    var currencyRates = { USD: 504.0, EUR: 598.0, RUB: 6.5, UZS: 0.041, KGS: 5.77, AZN: 296.0, GEL: 186.0, TRY: 15.0, THB: 14.0, AED: 137.0, CNY: 69.0, INR: 6.0, VND: 0.02, MYR: 107.0, IDR: 0.031, MVR: 32.0, date: null };
+    var currencyRates = {};
+    var rateRequestId = 0;
+    var rateError = '';
+    var activeOperatorSource = '';
+    var activeRateTabId = null;
+
+    function selectedRateSource() {
+        return activeOperatorSource || document.getElementById('rateSourceSelect').value || '';
+    }
+
+    function scopedRates(rates) {
+        return rates && (selectedRateSource() === 'auto' || rates.source === selectedRateSource()) ? rates : {};
+    }
+
+    function resolveActiveRateSource(callback) {
+        chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
+            var previousOperator = activeOperatorSource;
+            activeRateTabId = tabs && tabs[0] ? tabs[0].id : null;
+            activeOperatorSource = tabs && tabs[0] ? Utils.operatorSourceForUrl(tabs[0].url || '') || '' : '';
+            var select = document.getElementById('rateSourceSelect');
+            select.disabled = !!activeOperatorSource;
+            if (activeOperatorSource) select.value = activeOperatorSource;
+            else if (previousOperator) select.value = '';
+            currencyRates = scopedRates(currencyRates);
+            callback();
+        });
+    }
+
+    function usableRate(code) {
+        var rate = currencyRates[code];
+        return Utils.isUsableRates(currencyRates, selectedRateSource()) && Number.isFinite(rate) && rate > 0 ? rate : null;
+    }
+
+    function rateDescription() {
+        var description = 'Источник: ' + (currencyRates.source || 'неизвестен') +
+            ' · Дата курса: ' + (currencyRates.date || 'не указана поставщиком');
+        if (Number.isFinite(currencyRates.fetchedAt)) description += ' · Получено: ' + new Date(currencyRates.fetchedAt).toLocaleString();
+        if (currencyRates.sourceUrl) description += ' · ' + currencyRates.sourceUrl;
+        if (!Utils.isUsableRates(currencyRates, selectedRateSource())) description += ' · Курс не подтверждён, устарел или не соответствует выбранному источнику. Конвертация недоступна.';
+        return description;
+    }
+
+    function renderRateViews() {
+        displayCurrencyRates();
+        updateQuickConvert();
+        var result = document.getElementById('priceResult');
+        if (result && result.className.includes('show')) calculatePrice();
+    }
 
     function loadCurrencyRates() {
-        chrome.storage.local.get(['currencyRates', 'currencyRatesDate', 'rateSource'], function(res) {
-            if (res.currencyRates) {
-                currencyRates = res.currencyRates;
-                currencyRates.date = res.currencyRatesDate;
-            }
-            if (res.rateSource) document.getElementById('rateSourceSelect').value = res.rateSource;
-            displayCurrencyRates();
-            updateQuickConvert();
-        });
-
-        chrome.runtime.sendMessage({ action: 'getCurrencyRates' }, function(rates) {
-            if (rates) {
-                currencyRates = rates;
-                displayCurrencyRates();
-                updateQuickConvert();
-            }
+        if (document.getElementById('refreshRatesBtn').disabled) return;
+        var requestId = ++rateRequestId;
+        resolveActiveRateSource(function() {
+            if (requestId !== rateRequestId) return;
+            chrome.runtime.sendMessage({ action: 'getCurrencyRates', source: selectedRateSource() }, function(rates) {
+                if (requestId !== rateRequestId) return;
+                currencyRates = scopedRates(rates);
+                rateError = (chrome.runtime.lastError && chrome.runtime.lastError.message) || currencyRates.error || '';
+                renderRateViews();
+            });
         });
     }
 
@@ -638,44 +721,33 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var container = document.getElementById('currencyRates');
         if (!container) return;
 
-        if (!currencyRates || !currencyRates.USD) {
-            container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:15px;color:var(--text-muted);font-size:11px;">' + t('rates_not_loaded') + '<br><span style="font-size:9px;">Open any operator page to auto-extract rates</span></div>';
-            return;
-        }
-
         var html = '';
-        var currencies = [
-            { code: 'USD', rate: currencyRates.USD },
-            { code: 'EUR', rate: currencyRates.EUR },
-            { code: 'RUB', rate: currencyRates.RUB }
-        ];
-        currencies.forEach(function(item) {
-            if (!item.rate) return;
+        ['USD', 'EUR', 'RUB'].forEach(function(code) {
+            var rate = currencyRates[code];
+            if (!Number.isFinite(rate) || rate <= 0) return;
             html += '<div class="currency-item">';
-            html += '<div class="currency-item-code">1 ' + item.code + '</div>';
-            html += '<div class="currency-item-rate">' + parseFloat(item.rate).toFixed(2) + ' KZT</div>';
+            html += '<div class="currency-item-code">1 ' + code + '</div>';
+            html += '<div class="currency-item-rate">' + rate.toFixed(2) + ' KZT</div>';
             html += '</div>';
         });
-
-        if (currencyRates.date) html += '<div class="currency-date">Updated: ' + escapeHtml(currencyRates.date) + (currencyRates.source ? ' (' + escapeHtml(currencyRates.source) + ')' : '') + '</div>';
-
-        container.innerHTML = html;
+        container.innerHTML = html || '<div>' + escapeHtml(t('rates_not_loaded')) + '</div>';
+        var status = document.getElementById('rateStatus');
+        status.textContent = (rateError || currencyRates.error ? (rateError || currencyRates.error) + ' · ' : '') + rateDescription();
+        status.className = 'currency-date' + (rateError || !Utils.isUsableRates(currencyRates, selectedRateSource()) ? ' error' : '');
     }
 
     function updateQuickConvert() {
-        var usdInput = document.getElementById('quickUSD');
-        var eurInput = document.getElementById('quickEUR');
-        var rubInput = document.getElementById('quickRUB');
-
-        if (usdInput) usdInput.oninput = function() {
-            document.getElementById('quickUSDResult').textContent = '= ' + numberFormat((parseFloat(this.value) || 0) * currencyRates.USD) + ' KZT';
-        };
-        if (eurInput) eurInput.oninput = function() {
-            document.getElementById('quickEURResult').textContent = '= ' + numberFormat((parseFloat(this.value) || 0) * currencyRates.EUR) + ' KZT';
-        };
-        if (rubInput) rubInput.oninput = function() {
-            document.getElementById('quickRUBResult').textContent = '= ' + numberFormat((parseFloat(this.value) || 0) * currencyRates.RUB) + ' KZT';
-        };
+        ['USD', 'EUR', 'RUB'].forEach(function(code) {
+            var input = document.getElementById('quick' + code);
+            if (!input) return;
+            input.oninput = function() {
+                var amount = Utils.parseDecimal(this.value);
+                var rate = usableRate(code);
+                document.getElementById('quick' + code + 'Result').textContent =
+                    !rate ? t('rate_not_available') : amount === null || amount < 0 || !Number.isFinite(amount * rate) ? '—' : '= ' + numberFormat(amount * rate) + ' KZT';
+            };
+            input.oninput();
+        });
     }
 
     function numberFormat(num) {
@@ -684,130 +756,88 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function calculatePrice() {
-        var price = parseFloat(document.getElementById('priceInput').value) || 0;
+        var price = Utils.parseDecimal(document.getElementById('priceInput').value);
         var currency = document.getElementById('currencyFrom').value;
         var result = document.getElementById('priceResult');
 
-        if (!price) {
+        if (price === null || price <= 0) {
             result.className = 'tool-result show error';
             result.innerHTML = '<div class="tool-result-title">Error</div>' + t('enter_price_err');
             return;
         }
 
-        var rate = currencyRates[currency];
+        var rate = usableRate(currency);
         if (!rate) {
             result.className = 'tool-result show error';
-            result.innerHTML = '<div class="tool-result-title">Error</div>' + t('rate_not_available');
+            result.innerHTML = '<div class="tool-result-title">Error</div>' + escapeHtml(t('rate_not_available')) + '<div>' + escapeHtml(rateDescription()) + '</div>';
             return;
         }
 
-        var kzt = (price * rate).toFixed(0);
+        var kzt = Math.round(price * rate);
+        if (!Number.isFinite(kzt)) {
+            result.className = 'tool-result show error';
+            result.textContent = t('enter_price_err');
+            return;
+        }
         result.className = 'tool-result show success';
         result.innerHTML = '<div class="tool-result-title">' + t('result') + '</div>' +
             '<div class="tool-result-data">' +
             '<dt>' + price + ' ' + currency + '</dt><dd>' + numberFormat(kzt) + ' KZT</dd>' +
             '<dt>Rate</dt><dd>1 ' + currency + ' = ' + rate + ' KZT</dd>' +
-            '</div>' +
-            '<button class="copy-btn" onclick="navigator.clipboard.writeText(\'' + kzt + '\')">' + t('copy') + '</button>';
+            '</div><div class="currency-date">' + escapeHtml(rateDescription()) + '</div>';
+        appendCopyButton(result, kzt);
     }
 
     function refreshRates() {
         var btn = document.getElementById('refreshRatesBtn');
-        var source = document.getElementById('rateSourceSelect') ? document.getElementById('rateSourceSelect').value : 'nbkz';
+        var source;
+        var requestId = ++rateRequestId;
         btn.textContent = '...';
         btn.disabled = true;
+        rateError = '';
+        var toast = document.getElementById('toast');
+        if (toast) { toast.textContent = ''; toast.classList.remove('show'); }
+        renderRateViews();
 
-        chrome.storage.local.set({ rateSource: source });
-
-        if (source === 'nbkz') {
-            // Use API (CORS-free)
-            chrome.runtime.sendMessage({ action: 'fetchCurrencyRates', source: 'nbkz' });
-            var waitCount = 0;
-            var waitTimer = setInterval(function() {
-                waitCount++;
-                chrome.storage.local.get(['currencyRates', 'currencyRatesDate'], function(res) {
-                    if (res.currencyRates && res.currencyRates.source === 'nbkz' || waitCount >= 20) {
-                        clearInterval(waitTimer);
-                        btn.textContent = t('refresh_rates');
-                        btn.disabled = false;
-                        if (res.currencyRates) {
-                            currencyRates = res.currencyRates;
-                            currencyRates.date = res.currencyRatesDate;
-                            displayCurrencyRates();
-                            updateQuickConvert();
-                            showToast(t('rates_updated'));
-                        }
-                    }
-                });
-            }, 500);
-        } else if (source === 'auto') {
-            // Try to get rates from active tab (content.js extracts them)
-            chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-                if (tabs[0]) {
-                    chrome.tabs.sendMessage(tabs[0].id, { action: 'ping' }, function(resp) {
-                        if (resp && resp.pong) {
-                            // Extension is injected, rates should be extracted automatically
-                            showToast('Rates extracted from current page');
-                            setTimeout(function() {
-                                chrome.storage.local.get(['currencyRates', 'currencyRatesDate'], function(res) {
-                                    btn.textContent = t('refresh_rates');
-                                    btn.disabled = false;
-                                    if (res.currencyRates) {
-                                        currencyRates = res.currencyRates;
-                                        currencyRates.date = res.currencyRatesDate;
-                                        displayCurrencyRates();
-                                        updateQuickConvert();
-                                    }
-                                });
-                            }, 1000);
-                        } else {
-                            // Open operator page
-                            showToast('Open an operator page first');
-                            btn.textContent = t('refresh_rates');
-                            btn.disabled = false;
-                        }
-                    });
-                }
-            });
-        } else {
-            // B2B operator — open in new tab (auto-login will extract rates)
-            var urls = {
-                kompastour: 'https://online.kz.kompastour.com/search_tour',
-                kazunion: 'https://online.kazunion.com/search_tour',
-                joinup: 'https://online.joinup.kz/search_tour',
-                anex: 'https://online3.anextour.kz/search_tour',
-                selfie: 'https://b2b.selfietravel.kz/search_tour'
-            };
-            var url = urls[source];
-            if (url) {
-                chrome.tabs.create({ url: url, active: false });
-                showToast('Opening ' + source + ' — rates will update after login');
-                // Poll for rate updates
-                var pollCount = 0;
-                var pollTimer = setInterval(function() {
-                    pollCount++;
-                    chrome.storage.local.get(['currencyRates'], function(res) {
-                        if (res.currencyRates && res.currencyRates.source && pollCount < 30) {
-                            var srcName = res.currencyRates.source.toLowerCase();
-                            if (srcName.includes(source) || srcName.includes(source.substring(0,4))) {
-                                clearInterval(pollTimer);
-                                btn.textContent = t('refresh_rates');
-                                btn.disabled = false;
-                                currencyRates = res.currencyRates;
-                                displayCurrencyRates();
-                                updateQuickConvert();
-                                showToast(t('rates_updated'));
-                            }
-                        } else if (pollCount >= 30) {
-                            clearInterval(pollTimer);
-                            btn.textContent = t('refresh_rates');
-                            btn.disabled = false;
-                            showToast('Timeout — check if login worked');
-                        }
-                    });
-                }, 2000);
-            }
+        function complete(response) {
+            if (requestId !== rateRequestId) return;
+            clearTimeout(timeout);
+            btn.textContent = t('refresh_rates');
+            btn.disabled = false;
+            if (response && response.rates) currencyRates = scopedRates(response.rates);
+            var success = response && response.success && response.rates && Utils.isUsableRates(response.rates, source);
+            rateError = success ? '' : (response && response.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'Курсы не получены. Откройте сайт оператора и проверьте вход.';
+            if (!success) currencyRates = { ...currencyRates, stale: true, error: rateError };
+            renderRateViews();
+            if (success) showToast(t('rates_updated'));
+            else showMsg(rateError, 'error');
         }
+        var timeout = setTimeout(function() {
+            if (requestId !== rateRequestId) return;
+            complete({ success: false, error: 'Время ожидания курса истекло' });
+            rateRequestId++;
+        }, 20000);
+        resolveActiveRateSource(function() {
+            if (requestId !== rateRequestId) return;
+            source = selectedRateSource();
+            renderRateViews();
+            if (!source) { complete({ success: false, error: 'Откройте сайт оператора или выберите источник вручную' }); return; }
+            chrome.storage.local.set({ rateSource: source }, function() {
+                if (requestId !== rateRequestId) return;
+                if (chrome.runtime.lastError) { complete({ success: false, error: chrome.runtime.lastError.message }); return; }
+                if (!activeOperatorSource && source !== 'auto') {
+                    chrome.runtime.sendMessage({ action: 'fetchCurrencyRates', source: source }, complete);
+                    return;
+                }
+                if (activeRateTabId === null) { complete({ success: false, error: 'Откройте страницу оператора' }); return; }
+                chrome.tabs.sendMessage(activeRateTabId, { action: 'extractCurrencyRates' }, function(response) {
+                    if (requestId !== rateRequestId) return;
+                    var pageSuccess = response && response.success && Utils.isUsableRates(response.rates, source);
+                    if (!pageSuccess && activeOperatorSource) chrome.runtime.sendMessage({ action: 'fetchCurrencyRates', source: source }, complete);
+                    else complete(response);
+                });
+            });
+        });
     }
 
     /* ==================== EXPORT / IMPORT ==================== */
@@ -850,12 +880,17 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         var input = e.target;
         var file = input.files[0];
         if (!file) return;
+        if (file.size > 1024 * 1024) {
+            showMsg(t('invalid_json'), 'error');
+            if (input.parentNode) input.parentNode.removeChild(input);
+            return;
+        }
         var reader = new FileReader();
         reader.onload = function(ev) {
             try {
                 var imported = JSON.parse(ev.target.result);
-                var data = imported && imported.data ? imported.data : imported;
-                if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                var data = sanitizeImport(imported && imported.data ? imported.data : imported);
+                if (!data) {
                     showMsg(t('invalid_json'), 'error');
                     return;
                 }
@@ -891,6 +926,14 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return String(text).replace(/[&<>"']/g, function(c) {
             return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c];
         });
+    }
+
+    function appendCopyButton(parent, value) {
+        var button = document.createElement('button');
+        button.className = 'copy-btn';
+        button.textContent = t('copy');
+        button.addEventListener('click', function() { navigator.clipboard.writeText(String(value)); });
+        parent.appendChild(button);
     }
 
     function showToast(text) {
@@ -984,57 +1027,42 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     async function parsePdfToTools(file) {
         var preview = document.getElementById('pdfPreview');
         if (!preview) return;
+        var uploadId = ++toolsUploadId;
         preview.style.display = 'block';
         preview.className = 'tool-result show info';
         preview.innerHTML = '<div class="tool-result-title">Processing...</div>';
 
         try {
-            var pdfjs = window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib;
-            if (!pdfjs) {
-                preview.className = 'tool-result show error';
-                preview.innerHTML = '<div class="tool-result-title">Error</div>PDF library not loaded';
-                return;
-            }
-            if (pdfjs.GlobalWorkerOptions) {
-                pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdf.worker.min.js');
-            }
-
-            var arrayBuffer = await new Promise(function(resolve, reject) {
-                var reader = new FileReader();
-                reader.onload = function() { resolve(reader.result); };
-                reader.onerror = reject;
-                reader.readAsArrayBuffer(file);
-            });
-            var pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer), disableRange: true, disableStream: true, isEvalSupported: false }).promise;
-            var fullText = '';
-            try {
-                var page = await pdf.getPage(1);
-                var textContent = await page.getTextContent();
-                fullText = textContent.items.map(function(item) { return item.str; }).join('\n');
-            } finally {
-                if (pdf && typeof pdf.cleanup === 'function') await pdf.cleanup();
-                if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
-            }
-            var parsed = PassportParser.parse(fullText);
-
-            var iinValid = parsed.iin ? PassportParser.validateIIN(parsed.iin) : false;
-            var passportCheck = parsed.validDate ? PassportParser.validatePassportExpiry(parsed.validDate, '') : null;
-
-            var html = '<div class="tool-result-title">' + escapeHtml(parsed.surname || '') + ' ' + escapeHtml(parsed.name || '') + '</div>';
-            html += '<div class="tool-result-data">';
-            html += '<dt>Passport</dt><dd>' + escapeHtml(parsed.number || '-') + '</dd>';
-            html += '<dt>IIN</dt><dd>' + escapeHtml(parsed.iin || '-') + (parsed.iin ? (iinValid ? ' ✓' : ' ✗') : '') + '</dd>';
-            html += '<dt>Birth</dt><dd>' + escapeHtml(parsed.birthDate || '-') + '</dd>';
-            html += '<dt>Valid</dt><dd>' + escapeHtml(parsed.validDate || '-') + '</dd>';
-            html += '<dt>Gender</dt><dd>' + (parsed.gender === '1' ? t('male') : parsed.gender === '0' ? t('female') : '-') + '</dd>';
-            html += '</div>';
-
-            preview.className = 'tool-result show ' + (parsed.isValid ? 'success' : 'warning');
-            preview.innerHTML = html;
+            if (file.size > 25 * 1024 * 1024) throw new Error('File is too large (25 MB max)');
+            var result = await DocumentReader.read(file, { pdfjs: window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib });
+            if (uploadId !== toolsUploadId) return;
+            preview.innerHTML = result.records.map(renderParsedDocument).join('');
+            if (!result.records.length) preview.innerHTML = '<div>No document data found</div>';
+            if (result.skippedPages) preview.innerHTML += '<div>Unrecognized pages: ' + escapeHtml(result.skippedPages) + '</div>';
+            preview.className = 'tool-result show ' + (!result.records.length || result.skippedPages || result.records.some(function(record) { return !record.isValid || record.ocrUsed || record.requiresReview; }) ? 'warning' : 'success');
         } catch (err) {
+            if (uploadId !== toolsUploadId) return;
             preview.className = 'tool-result show error';
             preview.innerHTML = '<div class="tool-result-title">Error</div>' + escapeHtml(err.message || '');
         }
+    }
+
+    function renderParsedDocument(parsed) {
+        var iinValid = parsed.iin ? PassportParser.validateIIN(parsed.iin) : false;
+        var html = '<section><div class="tool-result-title">Page ' + escapeHtml(parsed.sourcePage) + ': ' + escapeHtml(parsed.surname || '') + ' ' + escapeHtml(parsed.name || '') + '</div>';
+        html += '<div class="tool-result-data">';
+        html += '<dt>Passport</dt><dd>' + escapeHtml(parsed.number || '-') + '</dd>';
+        html += '<dt>IIN</dt><dd>' + escapeHtml(parsed.iin || '-') + (parsed.iin ? (iinValid ? ' ✓' : ' ✗') : '') + '</dd>';
+        html += '<dt>Birth</dt><dd>' + escapeHtml(parsed.birthDate || '-') + '</dd>';
+        html += '<dt>Valid</dt><dd>' + escapeHtml(parsed.validDate || '-') + '</dd>';
+        html += '<dt>Gender</dt><dd>' + (parsed.gender === '1' ? t('male') : parsed.gender === '0' ? t('female') : '-') + '</dd>';
+        html += '<dt>Nationality</dt><dd>' + escapeHtml(parsed.nationality || '-') + '</dd>';
+        html += '<dt>Issue Date</dt><dd>' + escapeHtml(parsed.issueDate || '-') + '</dd>';
+        html += '</div>';
+        var warnings = Array.from(new Set((parsed.errors || []).concat(parsed.warnings || [])));
+        if (parsed.ocrUsed || parsed.requiresReview) warnings.unshift('Verify all extracted fields before use');
+        if (warnings.length) html += '<div>' + escapeHtml(warnings.join('; ')) + '</div>';
+        return html + '</section>';
     }
 
     /* ==================== OPERATOR CREDENTIALS (multi-account) ==================== */
@@ -1127,7 +1155,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     function saveCredential() {
         var op = document.getElementById('credOperator').value;
         var login = document.getElementById('credLogin').value.trim();
-        var password = document.getElementById('credPassword').value.trim();
+        var password = document.getElementById('credPassword').value;
         var label = document.getElementById('credLabel') ? document.getElementById('credLabel').value.trim() : '';
 
         if (!login || !password) {
@@ -1147,24 +1175,23 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             }
             if (!creds[op]) creds[op] = [];
 
-            for (var i = 0; i < creds[op].length; i++) {
-                if (creds[op][i].login === login) {
-                    creds[op][i].password = password;
-                    if (label) creds[op][i].label = label;
-                    chrome.storage.local.set({ operatorCreds: creds }, function() {
-                        loadCredentials();
-                        showToast('Updated');
-                    });
+            var account = creds[op].find(function(item) { return item.login === login; });
+            if (account) {
+                account.password = password;
+                if (label) account.label = label;
+            } else {
+                creds[op].push({ login: login, password: password, label: label });
+            }
+            chrome.storage.local.set({ operatorCreds: creds }, function() {
+                if (chrome.runtime.lastError) {
+                    showMsg(chrome.runtime.lastError.message, 'error');
                     return;
                 }
-            }
-            creds[op].push({ login: login, password: password, label: label });
-            chrome.storage.local.set({ operatorCreds: creds }, function() {
                 loadCredentials();
                 document.getElementById('credLogin').value = '';
                 document.getElementById('credPassword').value = '';
                 if (document.getElementById('credLabel')) document.getElementById('credLabel').value = '';
-                showToast('Added');
+                showToast(account ? 'Updated' : 'Added');
             });
         });
     }
@@ -1221,6 +1248,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     /* ==================== INIT ==================== */
 
     function init() {
+        chrome.runtime.sendMessage({ action: 'ensureActiveTab' });
         applySeasonalTheme();
         initTabs();
         initLangSwitch();
@@ -1256,6 +1284,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
         document.getElementById('calcPriceBtn').addEventListener('click', calculatePrice);
         document.getElementById('refreshRatesBtn').addEventListener('click', refreshRates);
+        document.getElementById('rateSourceSelect').addEventListener('change', refreshRates);
         document.getElementById('priceInput').addEventListener('keypress', function(e) { if (e.key === 'Enter') calculatePrice(); });
 
         initPdfDrop();
@@ -1264,11 +1293,16 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
         // Listen for rate updates from content.js
         chrome.storage.onChanged.addListener(function(changes, area) {
-            if (area === 'local' && changes.currencyRates) {
-                currencyRates = changes.currencyRates.newValue || currencyRates;
-                displayCurrencyRates();
-                updateQuickConvert();
+            if (area !== 'local') return;
+            var source = selectedRateSource();
+            if (changes.operatorRates) {
+                currencyRates = (changes.operatorRates.newValue || {})[source] || {};
+                rateError = currencyRates.error || '';
+            } else if (changes.currencyRates && (!changes.currencyRates.newValue || changes.currencyRates.newValue.source === source || source === 'auto')) {
+                currencyRates = changes.currencyRates.newValue || {};
+                rateError = currencyRates.error || '';
             }
+            if (changes.operatorRates || changes.currencyRates) renderRateViews();
         });
     }
 

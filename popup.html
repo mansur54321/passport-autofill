@@ -3,8 +3,6 @@
 <head>
   <meta charset="utf-8">
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700&family=JetBrains+Mono:wght@400;600&display=swap');
-
     :root {
       --s1: #c66b3d;
       --s2: #b8854f;
@@ -365,6 +363,7 @@
       <button id="addDomainBtn" data-i18n="add">+</button>
     </div>
     <div class="section-title">Авто-логин операторов</div>
+    <p class="hint">Пароли и шаблоны сохраняются локально в профиле браузера без дополнительного шифрования. Не используйте общий профиль для конфиденциальных данных.</p>
     <div id="credsList"></div>
     <div class="add-domain-row">
       <select id="credOperator">
@@ -479,8 +478,10 @@
       <h4 data-i18n="currency_rates">Курсы валют</h4>
       <div class="rate-source-row">
         <select id="rateSourceSelect">
+          <option value="">Откройте оператора / выберите источник</option>
           <option value="nbkz">National Bank of Kazakhstan</option>
           <option value="auto" data-i18n="auto_source">Авто (текущая страница)</option>
+          <option value="fstravel">FUN&amp;SUN</option>
           <option value="kompastour">Kompastour</option>
           <option value="kazunion">KazUnion</option>
           <option value="joinup">JoinUp</option>
@@ -492,6 +493,7 @@
       <div id="currencyRates" class="currency-rates">
         <div data-i18n="rates_not_loaded">Курсы не загружены</div>
       </div>
+      <div id="rateStatus" class="currency-date" role="status" style="overflow-wrap:anywhere"></div>
     </div>
     <div class="tool-panel">
       <h4 data-i18n="price_calculator">Калькулятор цены</h4>
@@ -515,9 +517,9 @@
     <div class="tool-panel">
       <h4 data-i18n="quick_convert">Быстрая конвертация</h4>
       <div class="quick-convert">
-        <div class="quick-convert-row"><span class="qc-currency">USD</span><input type="number" id="quickUSD" placeholder="0" class="qc-input"><span class="qc-result" id="quickUSDResult">= 0 KZT</span></div>
-        <div class="quick-convert-row"><span class="qc-currency">EUR</span><input type="number" id="quickEUR" placeholder="0" class="qc-input"><span class="qc-result" id="quickEURResult">= 0 KZT</span></div>
-        <div class="quick-convert-row"><span class="qc-currency">RUB</span><input type="number" id="quickRUB" placeholder="0" class="qc-input"><span class="qc-result" id="quickRUBResult">= 0 KZT</span></div>
+        <div class="quick-convert-row"><span class="qc-currency">USD</span><input type="number" id="quickUSD" placeholder="0" class="qc-input"><span class="qc-result" id="quickUSDResult">—</span></div>
+        <div class="quick-convert-row"><span class="qc-currency">EUR</span><input type="number" id="quickEUR" placeholder="0" class="qc-input"><span class="qc-result" id="quickEURResult">—</span></div>
+        <div class="quick-convert-row"><span class="qc-currency">RUB</span><input type="number" id="quickRUB" placeholder="0" class="qc-input"><span class="qc-result" id="quickRUBResult">—</span></div>
       </div>
     </div>
   </div>
@@ -546,8 +548,16 @@
         <div><label data-i18n="valid_until">Действителен до</label><input type="text" id="tplValid" placeholder="DD.MM.YYYY"></div>
       </div>
       <div class="template-form-row">
+        <div><label for="tplIssue">Дата выдачи</label><input type="text" id="tplIssue" placeholder="DD.MM.YYYY"></div>
+        <div><label for="tplNationality">Гражданство (код страны)</label><input type="text" id="tplNationality" placeholder="KAZ, DEU, UKR…" maxlength="3"></div>
+      </div>
+      <div class="template-form-row">
+        <div><label for="tplAuthority">Орган выдачи</label><input type="text" id="tplAuthority"></div>
+      </div>
+      <div class="template-form-row">
+        <div><label for="tplDocumentType">Тип документа</label><select id="tplDocumentType"><option value="">Выберите</option><option value="passport">Паспорт</option><option value="identity">Удостоверение личности</option></select></div>
         <div><label data-i18n="gender">Пол</label>
-          <select id="tplGender"><option value="1" data-i18n="male">Мужской</option><option value="0" data-i18n="female">Женский</option></select>
+          <select id="tplGender"><option value="">Выберите</option><option value="1" data-i18n="male">Мужской</option><option value="0" data-i18n="female">Женский</option></select>
         </div>
         <div><label data-i18n="email">Эл. почта</label><input type="email" id="tplEmail"></div>
       </div>
@@ -572,6 +582,9 @@
   <script src="i18n.js"></script>
   <script src="passport-parser.js"></script>
   <script src="lib/pdf.min.js"></script>
+  <script src="lib/utils.js"></script>
+  <script src="lib/tesseract.min.js"></script>
+  <script src="lib/document-reader.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

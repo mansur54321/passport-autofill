@@ -5,6 +5,9 @@ node_modules/
 dist/
 build/
 
+# Local generated code-navigation graph and its backups
+graphify-out/
+
 # IDE
 .idea/
 .vscode/

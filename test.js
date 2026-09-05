@@ -23,7 +23,7 @@ const I18N = new Function(i18nCode + '\nreturn I18N;')();
 
 // Syntax check all JS files
 console.log('\n=== Syntax Check ===');
-['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'build.js'].forEach(function(file) {
+['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'lib/document-reader.js', 'lib/utils.js', 'build.js'].forEach(function(file) {
     try {
         new Function(fs.readFileSync(path.join(__dirname, file), 'utf8'));
         passed++;
@@ -40,17 +40,21 @@ try {
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
     assert(!!manifest, 'manifest.json parses');
     assertEqual(manifest.manifest_version, 3, 'manifest_version is 3');
-    assertEqual(manifest.version, '0.7.1', 'version is 0.7.1');
+    assertEqual(manifest.version, '0.8.0', 'version is 0.8.0');
     assert(!!manifest.content_scripts, 'has content_scripts');
     assert(!!manifest.background, 'has background');
     assert(!!manifest.background.scripts, 'source manifest uses Firefox background.scripts');
     assert(!manifest.background.service_worker, 'source manifest has no Firefox-blocked service_worker');
     assert(!!manifest.action, 'has action');
     assert(!!manifest.permissions, 'has permissions');
+    assert(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"), 'extension CSP allows local Tesseract WASM');
+    assert(manifest.host_permissions.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan domain is permitted');
+    assert(manifest.host_permissions.includes('*://*.fstravel.by/*'), 'FUN&SUN Belarus domain is permitted');
     assert(manifest.content_scripts[0].js.includes('lib/pdf.min.js'), 'pdf.min.js in content scripts');
     assert(manifest.content_scripts[0].js.includes('i18n.js'), 'i18n.js in content scripts');
     assert(manifest.content_scripts[0].js.includes('passport-parser.js'), 'passport-parser.js in content scripts');
-    assert(manifest.content_scripts[0].all_frames === true, 'all_frames is true');
+    assert(manifest.content_scripts[0].matches.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan receives content script');
+    assert(manifest.content_scripts[0].all_frames === true, 'content script reaches operator form iframes');
 } catch(e) {
     failed++;
     console.error('  FAIL: manifest.json error: ' + e.message);
@@ -60,6 +64,7 @@ try {
 console.log('\n=== File Existence ===');
 ['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'style.css', 'popup.html', 'build.js',
  'lib/pdf.min.js', 'lib/pdf.worker.min.js', 'lib/utils.js',
+ 'lib/document-reader.js', 'lib/tesseract/worker.min.js', 'lib/tesseract/tesseract-core.wasm.js', 'lib/tesseract/lang/eng.traineddata.gz', 'lib/tesseract/lang/rus.traineddata.gz',
  'icons/icon.png', 'icons/icon16.png', 'icons/icon48.png'].forEach(function(file) {
     assert(fs.existsSync(path.join(__dirname, file)), file + ' exists');
 });
@@ -96,7 +101,11 @@ assert(expOk.monthsValid > 0, 'passport has positive months valid');
 const expPast = PassportParser.validatePassportExpiry('01.01.2020', 'TR');
 assertEqual(expPast.valid, false, 'expired passport invalid');
 
-const expSoon = PassportParser.validatePassportExpiry('01.01.' + (new Date().getFullYear() + 1), 'TR');
+const oneYearFromNow = new Date();
+oneYearFromNow.setFullYear(oneYearFromNow.getFullYear() + 1);
+const expSoonDate = String(oneYearFromNow.getDate()).padStart(2, '0') + '.' +
+    String(oneYearFromNow.getMonth() + 1).padStart(2, '0') + '.' + oneYearFromNow.getFullYear();
+const expSoon = PassportParser.validatePassportExpiry(expSoonDate, 'TR');
 assertEqual(expSoon.valid, true, 'passport valid 1 year for Turkey');
 
 const expGeorgia = PassportParser.validatePassportExpiry('01.01.' + (new Date().getFullYear() + 1), 'GE');
@@ -106,10 +115,7 @@ assertEqual(expGeorgia.valid, true, 'passport valid for Georgia (no requirement)
 console.log('\n=== MRZ Parsing ===');
 const mrzText = 'P<KAZDUMMY<<SARAH<<<<<<<<<<<<<<<<<<<<<<<<<<\nN11223344KAZ9001158F3306193<<<<<<<<<<<<<<00';
 const mrzData = PassportParser.parseMRZ(mrzText);
-if (mrzData) {
-    assertEqual(mrzData.surname, 'DUMMY', 'MRZ surname');
-    assertEqual(mrzData.name, 'SARAH', 'MRZ name');
-}
+assertEqual(mrzData, null, 'invalid-length MRZ is rejected');
 
 // Full passport text parsing
 console.log('\n=== Passport Text Parsing ===');
@@ -208,29 +214,30 @@ console.log('\n=== Firefox Compatibility ===');
 
 const contentCode = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8');
 assert(!contentCode.includes('Array.from(new Uint8Array(reader.result))'), 'content.js does not copy PDF bytes into huge arrays');
-assert(contentCode.includes("typeof response.text === 'string'"), 'content.js accepts empty background PDF text responses');
+assert(contentCode.includes('Array.isArray(response.records)'), 'content.js accepts page-separated background parse responses');
 assert(!contentCode.includes('pdf.cleanup().then(() => pdf.destroy())'), 'content.js has no unconditional pdf.cleanup() call');
-assert(contentCode.includes('parsePdfInBackground(files[i])'), 'content.js uses background PDF parsing for Firefox multi-file flow');
-assert(contentCode.includes('globalDropListenersAttached'), 'content.js attaches global drop listeners only once');
+// Single/multi-file and Firefox OCR routing are exercised by test-workflow.js.
+assert(!contentCode.includes('document.addEventListener(eventName'), 'content.js does not block page-wide drag and drop');
 
 const popupCode = fs.readFileSync(path.join(__dirname, 'popup.js'), 'utf8');
 assert(!popupCode.includes("file && file.type === 'application/pdf' || file.type.startsWith('image/')"), 'popup.js file type checks are parenthesized');
-assert(popupCode.includes('document.head.appendChild(script);\n                    await scriptLoaded;'), 'popup.js waits for dynamic script after appending it');
+assert(popupCode.includes('DocumentReader.read(file'), 'popup uses shared document extraction');
 assert(popupCode.includes("input.addEventListener('change', handleImportFile, { once: true })"), 'popup.js creates a fresh import file input');
 assert(popupCode.includes('chrome.storage.local.set(data'), 'popup.js imports settings directly into local storage');
 assert(!popupCode.includes("action: 'importSettings', settings"), 'popup.js import does not depend on background round-trip');
 
 const backgroundCode = fs.readFileSync(path.join(__dirname, 'background.js'), 'utf8');
-assert(backgroundCode.includes('function extractPdfText(pdf)'), 'background.js extracts PDF text through helper');
-assert(backgroundCode.includes('Math.min(pdf.numPages || 1, 3)'), 'background.js caps PDF pages parsed in background');
+assert(backgroundCode.includes("message.action === 'parseDocument'"), 'background uses shared page-separated document extraction');
 
 // Check tesseract.min.js exists locally
 assert(fs.existsSync(path.join(__dirname, 'lib/tesseract.min.js')), 'lib/tesseract.min.js exists');
 
 // Check tesseract in manifest content_scripts
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
+assert(manifest.content_scripts[0].js.includes('lib/document-reader.js'), 'shared document reader injected into forms');
 assert(manifest.content_scripts[0].js.includes('lib/tesseract.min.js'), 'tesseract in content_scripts');
 assert(manifest.web_accessible_resources[0].resources.includes('lib/tesseract.min.js'), 'tesseract in web_accessible_resources');
+assert(manifest.web_accessible_resources[0].resources.includes('lib/tesseract/*'), 'local tesseract runtime is web accessible');
 assert(!JSON.stringify(manifest).includes('cdn.jsdelivr.net'), 'manifest has no CDN host permissions');
 
 console.log('\n=== Build Manifests ===');
@@ -242,10 +249,20 @@ try {
     assert(!chromeManifest.background.scripts, 'Chrome build has no background.scripts');
     assert(!!firefoxManifest.background.scripts, 'Firefox build uses background.scripts');
     assert(!firefoxManifest.background.service_worker, 'Firefox build has no background.service_worker');
-    assert(!firefoxManifest.permissions.includes('webNavigation'), 'Firefox build has no webNavigation permission');
+    assert(firefoxManifest.permissions.includes('webNavigation'), 'Firefox build keeps webNavigation retry support');
 } catch(e) {
     failed++;
     console.error('  FAIL: build manifest checks: ' + e.message);
+}
+console.log('\n=== Behavioral Regression Suites ===');
+for (const suite of ['test-parser.js', 'test-document-reader.js', 'test-content.js', 'test-popup.js', 'test-background.js', 'test-utils.js']) {
+    try {
+        require('child_process').execFileSync(process.execPath, [path.join(__dirname, suite)], { cwd: __dirname, stdio: 'pipe' });
+        assert(true, suite);
+    } catch (error) {
+        assert(false, suite);
+        console.error(String(error.stdout || '') + String(error.stderr || ''));
+    }
 }
 console.log('\n=== Results ===');
 console.log('Passed: ' + passed);

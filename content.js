@@ -37,14 +37,14 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             var reader = new FileReader();
             reader.onload = function() {
                 chrome.runtime.sendMessage(
-                    { action: 'parsePdf', data: reader.result },
+                    { action: 'parseDocument', data: reader.result },
                     function(response) {
                         if (chrome.runtime.lastError) {
                             reject(new Error(chrome.runtime.lastError.message));
                             return;
                         }
-                        if (response && typeof response.text === 'string') {
-                            resolve(response.text);
+                        if (response && Array.isArray(response.records)) {
+                            resolve(response);
                         } else {
                             reject(new Error(response && response.error || 'Background parse failed'));
                         }
@@ -57,11 +57,35 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     let lastKnownPrice = 0;
+    let pageRates = {};
+    let operatorRates = {};
+    let extractedPageRates = null;
+    let selectedRateSource = 'auto';
     let previewModal = null;
     let formDetected = false;
     let autoLoginTried = false;
     let lastUsedCred = null;
-    let globalDropListenersAttached = false;
+    let customSiteId = null;
+
+    function matchesDomainPattern(urlString, pattern) {
+        const match = /^(\*|https?):\/\/(\*\.)?([a-z0-9.-]+)\/\*$/i.exec(pattern || '');
+        if (!match) return false;
+        try {
+            const url = new URL(urlString);
+            const hostMatches = url.hostname === match[3] || (match[2] && url.hostname.endsWith('.' + match[3]));
+            return hostMatches && (match[1] === '*' || url.protocol === match[1] + ':');
+        } catch (e) {
+            return false;
+        }
+    }
+
+    chrome.storage.local.get(['customDomains'], function(res) {
+        const currentUrl = window.location.href;
+        const match = (res.customDomains || []).find(function(domain) {
+            return domain && matchesDomainPattern(currentUrl, domain.pattern);
+        });
+        customSiteId = match ? match.siteId : null;
+    });
 
     function getOperatorKey() {
         const host = window.location.hostname;
@@ -91,6 +115,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         captchaAttempts++;
         if (captchaAttempts > 3) return;
 
+        let worker;
         try {
             const loaded = await loadOCREngine();
             if (!loaded) return;
@@ -110,14 +135,17 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             canvas.height = img.naturalHeight;
             ctx.drawImage(img, 0, 0);
 
-            const worker = await Tesseract.createWorker('eng');
+            worker = await Tesseract.createWorker('eng', 1, {
+                workerPath: chrome.runtime.getURL('lib/tesseract/worker.min.js'),
+                corePath: chrome.runtime.getURL('lib/tesseract/'),
+                langPath: chrome.runtime.getURL('lib/tesseract/lang'),
+                workerBlobURL: false
+            });
             await worker.setParameters({
                 tessedit_char_whitelist: '0123456789',
                 tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK
             });
             const { data: { text } } = await worker.recognize(canvas);
-            await worker.terminate();
-
             const digits = text.replace(/\D/g, '').trim();
             if (digits.length > 0) {
                 const captchaInput = Utils.$('#fcaptcha, input[name="antibot"], .captcha-input');
@@ -136,6 +164,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             }
         } catch (err) {
             console.error('[PassportAutoFill] Captcha solve error:', err);
+        } finally {
+            if (worker) await worker.terminate();
         }
     }
 
@@ -371,7 +401,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         const defaultSettings = {
             nationalityId: null,  // null = auto-detect from select
             forceKAZSeries: false,
-            identityDocId: null   // null = auto-detect (use first option)
+            identityDocId: null   // null = match the requested document type by label
         };
 
         const siteConfigs = {
@@ -391,119 +421,89 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return defaultSettings;
     }
 
-    function autoDetectNationality(index) {
+    // ISO 3166-1 alpha-3 -> alpha-2; operator option IDs are deliberately not used.
+    const COUNTRY_CODES = Object.fromEntries('ABW:AW AFG:AF AGO:AO AIA:AI ALA:AX ALB:AL AND:AD ARE:AE ARG:AR ARM:AM ASM:AS ATA:AQ ATF:TF ATG:AG AUS:AU AUT:AT AZE:AZ BDI:BI BEL:BE BEN:BJ BES:BQ BFA:BF BGD:BD BGR:BG BHR:BH BHS:BS BIH:BA BLM:BL BLR:BY BLZ:BZ BMU:BM BOL:BO BRA:BR BRB:BB BRN:BN BTN:BT BVT:BV BWA:BW CAF:CF CAN:CA CCK:CC CHE:CH CHL:CL CHN:CN CIV:CI CMR:CM COD:CD COG:CG COK:CK COL:CO COM:KM CPV:CV CRI:CR CUB:CU CUW:CW CXR:CX CYM:KY CYP:CY CZE:CZ DEU:DE DJI:DJ DMA:DM DNK:DK DOM:DO DZA:DZ ECU:EC EGY:EG ERI:ER ESH:EH ESP:ES EST:EE ETH:ET FIN:FI FJI:FJ FLK:FK FRA:FR FRO:FO FSM:FM GAB:GA GBR:GB GEO:GE GGY:GG GHA:GH GIB:GI GIN:GN GLP:GP GMB:GM GNB:GW GNQ:GQ GRC:GR GRD:GD GRL:GL GTM:GT GUF:GF GUM:GU GUY:GY HKG:HK HMD:HM HND:HN HRV:HR HTI:HT HUN:HU IDN:ID IMN:IM IND:IN IOT:IO IRL:IE IRN:IR IRQ:IQ ISL:IS ISR:IL ITA:IT JAM:JM JEY:JE JOR:JO JPN:JP KAZ:KZ KEN:KE KGZ:KG KHM:KH KIR:KI KNA:KN KOR:KR KWT:KW LAO:LA LBN:LB LBR:LR LBY:LY LCA:LC LIE:LI LKA:LK LSO:LS LTU:LT LUX:LU LVA:LV MAC:MO MAF:MF MAR:MA MCO:MC MDA:MD MDG:MG MDV:MV MEX:MX MHL:MH MKD:MK MLI:ML MLT:MT MMR:MM MNE:ME MNG:MN MNP:MP MOZ:MZ MRT:MR MSR:MS MTQ:MQ MUS:MU MWI:MW MYS:MY MYT:YT NAM:NA NCL:NC NER:NE NFK:NF NGA:NG NIC:NI NIU:NU NLD:NL NOR:NO NPL:NP NRU:NR NZL:NZ OMN:OM PAK:PK PAN:PA PCN:PN PER:PE PHL:PH PLW:PW PNG:PG POL:PL PRI:PR PRK:KP PRT:PT PRY:PY PSE:PS PYF:PF QAT:QA REU:RE ROU:RO RUS:RU RWA:RW SAU:SA SDN:SD SEN:SN SGP:SG SGS:GS SHN:SH SJM:SJ SLB:SB SLE:SL SLV:SV SMR:SM SOM:SO SPM:PM SRB:RS SSD:SS STP:ST SUR:SR SVK:SK SVN:SI SWE:SE SWZ:SZ SXM:SX SYC:SC SYR:SY TCA:TC TCD:TD TGO:TG THA:TH TJK:TJ TKL:TK TKM:TM TLS:TL TON:TO TTO:TT TUN:TN TUR:TR TUV:TV TWN:TW TZA:TZ UGA:UG UKR:UA UMI:UM URY:UY USA:US UZB:UZ VAT:VA VCT:VC VEN:VE VGB:VG VIR:VI VNM:VN VUT:VU WLF:WF WSM:WS YEM:YE ZAF:ZA ZMB:ZM ZWE:ZW'.split(' ').map(pair => pair.split(':')));
+    const regionNames = ['ru', 'en', 'kk'].map(locale => new Intl.DisplayNames([locale], { type: 'region' }));
+
+    function nationalityMatches(option, nationality) {
+        if (!option || option.disabled) return false;
+        const code = String(nationality || '').trim().toUpperCase();
+        if (!code) return false;
+        const alpha2 = COUNTRY_CODES[code] || (/^[A-Z]{2}$/.test(code) ? code : '');
+        const normalize = text => String(text || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+        const text = normalize(option.text || option.textContent);
+        const value = String(option.value || '').toUpperCase();
+        if (value === code || (alpha2 && value === alpha2)) return true;
+        if (text === normalize(code) || (alpha2 && text === normalize(alpha2))) return true;
+        return !!alpha2 && regionNames.some(names => normalize(names.of(alpha2)) === text);
+    }
+
+    function isKazakhstanOption(option) {
+        return nationalityMatches(option, 'KAZ');
+    }
+
+    function autoDetectNationality(index, nationality) {
         const select = Utils.$(`select[name*="[${index}][NATIONALITY]"]`);
         if (!select) return null;
-        // Look for Kazakhstan option
+        // Match the document country, never the first option or a site's numeric ID.
         for (let i = 0; i < select.options.length; i++) {
-            const text = (select.options[i].text || '').toLowerCase();
-            const val = select.options[i].value;
-            if (text.includes('казах') || text.includes('kazakh') || text.includes('kaz') || val === '7' || val === '367404') {
-                return val;
-            }
-        }
-        // Fallback: return first non-empty option
-        for (let i = 0; i < select.options.length; i++) {
-            if (select.options[i].value && select.options[i].value !== '' && select.options[i].value !== '-2147483647') {
-                return select.options[i].value;
-            }
+            if (nationalityMatches(select.options[i], nationality)) return select.options[i].value;
         }
         return null;
     }
 
-    async function waitForSelectOptions(index, namePart, maxWait) {
-        maxWait = maxWait || 5000;
-        const start = Date.now();
-        while (Date.now() - start < maxWait) {
-            const select = Utils.$(`select[name*="[${index}][${namePart}]"]`);
-            if (select && select.options.length > 1) return select;
-            await Utils.sleep(200);
-        }
-        return Utils.$(`select[name*="[${index}][${namePart}]"]`);
+    async function fillSelectWithRetry(index, namePart, value, maxWait = 3000) {
+        if (value === undefined || value === null || value === '' || value === '-2147483647') return false;
+        const until = Date.now() + maxWait;
+        do {
+            if (setSelectValue(index, namePart, value)) return true;
+            await Utils.sleep(100);
+        } while (Date.now() < until);
+        return false;
     }
 
-    async function fillSelectWithRetry(index, namePart, value, maxWait) {
-        if (!value) return false;
-        const select = await waitForSelectOptions(index, namePart, maxWait);
-        if (!select) return false;
-        // Find matching option
-        let found = false;
-        for (let i = 0; i < select.options.length; i++) {
-            if (String(select.options[i].value) === String(value)) {
-                select.selectedIndex = i;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            // Try partial match
-            for (let i = 0; i < select.options.length; i++) {
-                var optVal = String(select.options[i].value);
-                var optText = (select.options[i].text || '').toLowerCase();
-                if (optVal.indexOf(String(value)) === 0 || String(value).indexOf(optVal) === 0 ||
-                    optText.includes(String(value).toLowerCase())) {
-                    select.selectedIndex = i;
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (!found) return false;
-
-        select.value = select.options[select.selectedIndex].value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        select.dispatchEvent(new Event('input', { bubbles: true }));
-
-        // Update chosen container
-        var chosenContainer = select.nextElementSibling;
-        if (chosenContainer && chosenContainer.classList.contains('chosen-container')) {
-            var chosenSpan = Utils.$('.chosen-single span', chosenContainer);
-            var opt = select.options[select.selectedIndex];
-            if (opt && chosenSpan) chosenSpan.textContent = opt.text;
-            if (typeof window.jQuery !== 'undefined') {
-                try {
-                    window.jQuery(select).val(select.value);
-                    window.jQuery(select).trigger('chosen:updated');
-                    window.jQuery(select).trigger('change');
-                } catch(e) {}
-            }
-        }
-        if (typeof window.jQuery !== 'undefined' && !chosenContainer) {
-            try { window.jQuery(select).val(select.value); window.jQuery(select).trigger('change'); } catch(e) {}
-        }
-        return true;
+    async function fillNationalityWithRetry(index, nationality, maxWait = 3000) {
+        const until = Date.now() + maxWait;
+        do {
+            const value = autoDetectNationality(index, nationality);
+            if (value && setSelectValue(index, 'NATIONALITY', value)) return true;
+            await Utils.sleep(100);
+        } while (Date.now() < until);
+        return false;
     }
 
-    function autoDetectIdentityDoc(index) {
+    function autoDetectIdentityDoc(index, documentType) {
         const select = Utils.$(`select[name*="[${index}][IDENTITY_DOCUMENT]"]`);
         if (!select) return null;
-        if (select.options.length <= 1) return null;
-        // Priority 1: exact "Паспорт" (not "Дипломатический паспорт" etc.)
-        for (let i = 0; i < select.options.length; i++) {
-            const text = (select.options[i].text || '').toLowerCase().trim();
-            if (text === 'паспорт' || text === 'passport') {
-                return select.options[i].value;
-            }
-        }
-        // Priority 2: "Заграничный паспорт" / "Загранпаспорт"
-        for (let i = 0; i < select.options.length; i++) {
-            const text = (select.options[i].text || '').toLowerCase().trim();
-            if (text.includes('загран') && text.includes('паспорт')) {
-                return select.options[i].value;
-            }
-        }
-        // Priority 3: "Удостоверение" / "ID карта"
-        for (let i = 0; i < select.options.length; i++) {
-            const text = (select.options[i].text || '').toLowerCase().trim();
-            if (text.includes('удостовер') || text.includes('identity') || text.includes('id карта') || text.includes('id card') || text.includes('national id')) {
-                return select.options[i].value;
-            }
-        }
-        // Fallback: first non-empty option
-        for (let i = 0; i < select.options.length; i++) {
-            if (select.options[i].value && select.options[i].value !== '' && select.options[i].value !== '-2147483647') return select.options[i].value;
-        }
-        return null;
+        return selectIdentityDocumentOption(select.options, documentType);
+    }
+
+    function selectIdentityDocumentOption(options, documentType) {
+        const usable = Array.from(options || []).filter(function(option) {
+            return option.value && option.value !== '-2147483647';
+        });
+        const text = option => (option.text || option.textContent || '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const excluded = option => /иные|прочие|друг(?:ой|ие)|other|diplomat|дипломат|служебн/.test(text(option));
+        const find = pattern => {
+            const option = usable.find(item => !excluded(item) && pattern.test(text(item)));
+            return option ? option.value : null;
+        };
+
+        const passport = () => find(/загран.*паспорт|паспорт.*граждан|foreign passport|international passport/) ||
+            find(/^(?:паспорт|passport)$/) || find(/паспорт|passport/);
+        const identity = () => find(/удостоверение личности|удостоверение|identity card|national id|(?:^|\s)id[ -]?(?:card|карт[аы])(?:\s|$)/);
+        return documentType === 'identity' ? identity() : passport();
+    }
+
+    async function fillIdentityDocumentWithRetry(index, configuredValue, documentType, maxWait) {
+        if (configuredValue) return fillSelectWithRetry(index, 'IDENTITY_DOCUMENT', configuredValue, maxWait);
+        const start = Date.now();
+        do {
+            const value = autoDetectIdentityDoc(index, documentType);
+            if (value && setSelectValue(index, 'IDENTITY_DOCUMENT', value)) return true;
+            await Utils.sleep(200);
+        } while (Date.now() - start < (maxWait || 5000));
+        return false;
     }
 
     function detectSiteId() {
@@ -518,15 +518,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         if (host.includes('sanat')) return 'Sanat';
         if (host.includes('abktourism')) return 'ABK';
 
-        chrome.storage.local.get(['customDomains'], function(res) {
-            const custom = res.customDomains || [];
-            for (const domain of custom) {
-                const re = new RegExp('^' + domain.pattern.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
-                if (re.test(window.location.href)) return domain.siteId;
-            }
-        });
-
-        return window.location.hostname;
+        return customSiteId || window.location.hostname;
     }
 
     function reportFormDetection() {
@@ -538,6 +530,113 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             formDetected = hasForm;
             chrome.runtime.sendMessage({ action: 'formDetected', hasForm: hasForm });
         }
+    }
+
+    const TOURIST_FIELDS = {
+        LASTNAME_LNAME: 'surname', FIRSTNAME_LNAME: 'name', PNUMBER: 'number',
+        BORN: 'birthDate', PGIVEN: 'issueDate', PVALID: 'validDate', INN: 'iin',
+        EMAIL: 'email', MOBILE: 'phone', PHONE: 'phone', MALE: 'gender'
+    };
+
+    function validateTouristField(fieldName, rawValue, context = {}) {
+        const value = String(rawValue ?? '').trim();
+        const requiredSelect = ['IDENTITY_DOCUMENT', 'NATIONALITY', 'MALE', 'HUMAN'].includes(fieldName);
+        const required = requiredSelect || context.required ||
+            (fieldName === 'INN' && isKazakhstanOption(context.nationalityOption));
+        if (requiredSelect && (!value || value === '-2147483647')) {
+            return { level: 'error', message: 'Choose a value' };
+        }
+        if (fieldName === 'IDENTITY_DOCUMENT' &&
+            /иные|прочие|друг(?:ой|ие)|other/i.test(context.optionText || '')) {
+            return { level: 'error', message: 'Choose passport or identity card' };
+        }
+        return TOURIST_FIELDS[fieldName]
+            ? PassportParser.validateField(TOURIST_FIELDS[fieldName], value, { ...context, required })
+            : null;
+    }
+
+    function touristFieldName(element) {
+        const match = /\[([A-Z_]+)\]$/.exec(element.name || '');
+        return match ? match[1] : '';
+    }
+
+    function showTouristFieldValidation(element, result) {
+        const chosen = element.tagName === 'SELECT' && element.nextElementSibling && element.nextElementSibling.classList.contains('chosen-container') ? element.nextElementSibling : null;
+        const visual = chosen ? chosen.querySelector('.chosen-single') || chosen : element;
+        visual.classList.remove('fs-live-invalid', 'fs-live-warning');
+        element.removeAttribute('aria-invalid');
+        let hint = element.parentElement && element.parentElement.querySelector('.fs-live-validation');
+        if (hint) hint.remove();
+        if (!element.value && !result) return;
+
+        if (!result) return;
+        visual.classList.add(result.level === 'warning' ? 'fs-live-warning' : 'fs-live-invalid');
+        if (result.level === 'error') element.setAttribute('aria-invalid', 'true');
+        if (!result || !element.parentElement) return;
+        hint = document.createElement('span');
+        hint.className = 'fs-live-validation' + (result.level === 'warning' ? ' warning' : '');
+        hint.setAttribute('role', 'status');
+        hint.textContent = result.message;
+        (chosen || element).insertAdjacentElement('afterend', hint);
+    }
+
+    function validateTouristElement(element) {
+        const fieldName = touristFieldName(element);
+        if (!fieldName) return;
+        const selected = element.options && element.selectedIndex >= 0 ? element.options[element.selectedIndex] : null;
+        const tourist = element.closest('div.tourist');
+        const nationality = tourist && tourist.querySelector('select[name$="[NATIONALITY]"]');
+        const nationalityOption = nationality && nationality.options[nationality.selectedIndex];
+        const result = validateTouristField(fieldName, element.value, {
+            required: element.required || element.classList.contains('required'),
+            optionText: selected && selected.text,
+            nationalityOption,
+            birthDate: contextValue(element, 'BORN'),
+            issueDate: contextValue(element, 'PGIVEN'),
+            validDate: contextValue(element, 'PVALID')
+        });
+        showTouristFieldValidation(element, result);
+    }
+
+    function contextValue(element, fieldName) {
+        const tourist = element.closest('div.tourist');
+        const field = tourist && tourist.querySelector('input[name$="[' + fieldName + ']"]');
+        return field ? field.value : '';
+    }
+
+    function initManualValidation() {
+        if (document.documentElement.dataset.fsValidationAttached) return;
+        document.documentElement.dataset.fsValidationAttached = 'true';
+        const selector = 'div.tourist input[name^="frm[People]"][name], div.tourist select[name^="frm[People]"][name]';
+        const known = new Set(['LASTNAME_LNAME', 'FIRSTNAME_LNAME', 'BORN', 'PGIVEN', 'PVALID', 'INN', 'PNUMBER', 'EMAIL', 'MOBILE', 'PHONE', 'IDENTITY_DOCUMENT', 'NATIONALITY', 'MALE', 'HUMAN']);
+        const validate = function(element) {
+            const fieldName = touristFieldName(element);
+            if (known.has(fieldName)) validateTouristElement(element);
+            if (['BORN', 'PGIVEN', 'PVALID'].includes(fieldName)) {
+                const tourist = element.closest('div.tourist');
+                tourist?.querySelectorAll('input[name$="[BORN]"], input[name$="[PGIVEN]"], input[name$="[PVALID]"]').forEach(input => {
+                    if (input !== element) validateTouristElement(input);
+                });
+            }
+        };
+        document.addEventListener('input', function(event) {
+            if (event.target.matches && event.target.matches(selector)) {
+                validate(event.target);
+            }
+        });
+        document.addEventListener('change', function(event) {
+            if (event.target.matches && event.target.matches(selector)) {
+                validate(event.target);
+                if (touristFieldName(event.target) === 'NATIONALITY') {
+                    const tourist = event.target.closest('div.tourist');
+                    const iin = tourist && tourist.querySelector('input[name$="[INN]"]');
+                    if (iin) validate(iin);
+                }
+            }
+        });
+        document.addEventListener('blur', function(event) {
+            if (event.target.matches && event.target.matches(selector)) validate(event.target);
+        }, true);
     }
 
     function findLegendContainer(touristDiv) {
@@ -563,16 +662,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function initDropZones() {
-        if (!globalDropListenersAttached) {
-            ['dragover', 'drop'].forEach(eventName => {
-                document.addEventListener(eventName, (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                }, false);
-            });
-            globalDropListenersAttached = true;
-        }
-
         const touristDivs = Utils.$$('div.tourist');
         console.log('[PassportAutoFill] initDropZones: found', touristDivs.length, 'tourist divs');
 
@@ -744,51 +833,31 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     async function handleMultiplePdfs(files, triggerZone) {
-        const touristDivs = Utils.$$('div.tourist');
-        const available = Array.from(touristDivs).filter(d => d.dataset.peopleinc);
-
-        if (available.length === 0) {
+        const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+        if (!available.length) {
             updateZoneStatus(triggerZone, 'No tourists on page', 'red');
             return;
         }
-
+        const defaults = await new Promise(resolve => chrome.storage.local.get(['defaultEmail', 'defaultPhone'], resolve));
         const parsedResults = [];
-        for (let i = 0; i < files.length; i++) {
-            updateZoneStatus(triggerZone, 'Processing ' + (i + 1) + '/' + files.length + '...', 'blue');
+        for (const file of files) {
+            updateZoneStatus(triggerZone, 'Processing ' + (parsedResults.length + 1) + '/' + files.length + '...', 'blue');
             try {
-                let fullText = '';
-                if (files[i].type.startsWith('image/')) {
-                    const ocrText = await ocrFromImage(files[i]);
-                    fullText = ocrText || '';
-                } else if (isFirefox()) {
-                    fullText = await parsePdfInBackground(files[i]);
-                } else {
-                    const arrayBuffer = await readFileAsArrayBuffer(files[i]);
-                    const copy = new Uint8Array(arrayBuffer);
-                    ensurePdfWorker();
-                    const pdf = await pdfjsLib.getDocument({ data: copy, disableRange: true, disableStream: true, isEvalSupported: false }).promise;
-                    try {
-                        const page = await pdf.getPage(1);
-                        const textContent = await page.getTextContent();
-                        fullText = textContent.items.map(item => item.str).join('\n');
-                    } finally {
-                        if (pdf && typeof pdf.cleanup === 'function') await pdf.cleanup();
-                        if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
+                const result = await readDocument(file);
+                for (const parsed of result.records) {
+                    parsed.email = defaults.defaultEmail || '';
+                    parsed.phone = defaults.defaultPhone || '';
+                    if (result.skippedPages) {
+                        parsed.requiresReview = true;
+                        parsed.warnings.push('Unrecognized pages: ' + result.skippedPages);
                     }
+                    parsedResults.push({ parsed, file });
                 }
-                const parsed = PassportParser.parse(fullText);
-                parsedResults.push({ parsed, file: files[i] });
-            } catch (err) {
-                console.error('[PassportAutoFill] PDF parse error #' + (i+1) + ':', err);
-                parsedResults.push({ parsed: { surname: 'ERROR', name: '', number: '', isValid: false }, file: files[i] });
+            } catch (error) {
+                updateZoneStatus(triggerZone, file.name + ': ' + error.message, 'red');
+                return; // Keep file-to-tourist alignment; do not fill an ERROR placeholder.
             }
         }
-
-        if (parsedResults.length === 1) {
-            await handlePdf(files[0], available[0].dataset.peopleinc, triggerZone);
-            return;
-        }
-
         showGroupFillModal(parsedResults, available, triggerZone);
     }
 
@@ -807,7 +876,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             const passport = r ? (r.parsed.number || '-') : '-';
             const iin = r ? (r.parsed.iin || '-') : '-';
             const validDate = r ? (r.parsed.validDate || '-') : '-';
-            const status = r ? (r.parsed.isValid ? 'OK' : 'CHECK') : '-';
+            const status = r ? (r.parsed.isValid && !r.parsed.ocrUsed && !r.parsed.requiresReview ? 'OK' : 'CHECK') : '-';
 
             rowsHtml += `
                 <div class="fs-group-row" style="display:flex;gap:8px;align-items:center;padding:8px;border-bottom:1px solid #e0e5ec;">
@@ -815,6 +884,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     <div style="flex:1;">
                         <div style="font-weight:600;font-size:13px;">${Utils.escapeHtml(name)}</div>
                         <div style="font-size:10px;color:#888;">${Utils.escapeHtml(passport)} | IIN: ${Utils.escapeHtml(iin)} | Valid: ${Utils.escapeHtml(validDate)}</div>
+                        ${r ? '<div style="font-size:10px;">' + Utils.escapeHtml(r.file.name) + ' — Page ' + (r.parsed.sourcePage || 1) + '</div>' : ''}
                     </div>
                     <div style="font-size:10px;font-weight:600;color:${status === 'OK' ? '#4caf50' : '#ff9800'};">${status}</div>
                     <div style="font-size:10px;color:#366383;font-weight:600;">→ Tourist ${Utils.escapeHtml(touristNum)}</div>
@@ -827,7 +897,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         modal.innerHTML = `
             <div class="fs-modal-content">
                 <div class="fs-modal-header">
-                    <h3>Group Fill — ${results.length} PDFs → ${available.length} tourists</h3>
+                    <h3>Group Fill — ${results.length} documents → ${available.length} tourists</h3>
                     <button class="fs-modal-close">&times;</button>
                 </div>
                 <div class="fs-modal-body">
@@ -847,16 +917,25 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         Utils.$('.fs-modal-close', modal).addEventListener('click', () => closeModal());
         Utils.$('.fs-btn-cancel', modal).addEventListener('click', () => closeModal());
 
-        Utils.$('.fs-btn-fill', modal).addEventListener('click', async () => {
-            closeModal();
-            for (let i = 0; i < results.length && i < available.length; i++) {
+        async function fillNext(start) {
+            for (let i = start; i < results.length && i < available.length; i++) {
                 const index = available[i].dataset.peopleinc;
                 const zone = Utils.$('.fs-passport-dropzone', available[i].parentElement) ||
                              Utils.$('.fs-passport-dropzone', available[i].closest('fieldset')) ||
                              triggerZone;
-                await fillFormSequentially(results[i].parsed, index, zone);
+                const data = { ...results[i].parsed, requiredFields: getRequiredFormFields(index) };
+                if (data.ocrUsed || data.requiresReview || !validatePassportData(data).isValid) {
+                    showPreviewModal(data, index, zone, () => fillNext(i + 1));
+                    return;
+                }
+                if (!await fillFormSequentially(data, index, zone)) break;
                 await Utils.sleep(500);
             }
+        }
+
+        Utils.$('.fs-btn-fill', modal).addEventListener('click', () => {
+            closeModal();
+            fillNext(0);
         });
 
         modal.addEventListener('click', (e) => {
@@ -864,73 +943,60 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         });
     }
 
+    function originalPriceText(element) {
+        const copy = element.cloneNode(true);
+        copy.querySelectorAll('.fs-price-kzt').forEach(span => span.remove());
+        return (copy.textContent || '').trim();
+    }
+
+    function setText(element, text) {
+        if (element && element.textContent !== text) element.textContent = text;
+    }
+
     function initPriceWidget() {
-        if (Utils.$('#fs-price-widget')) return;
-
-        const widget = document.createElement('div');
-        widget.id = 'fs-price-widget';
-        widget.innerHTML = `
-            <h4>Price Monitor</h4>
-            <div class="current-price">...</div>
-            <div class="preliminary-price" style="display:none;"></div>
-            <div class="secondary-price"></div>
-            <div class="price-diff" style="display:none;"></div>
-        `;
-        document.body.appendChild(widget);
-
         const priceCell = Utils.$('.CLAIMPRICE');
-
-        if (priceCell) {
-            updateWidgetPrice(priceCell.innerText);
+        if (!priceCell) return;
+        let widget = Utils.$('#fs-price-widget');
+        if (!widget) {
+            widget = document.createElement('div');
+            widget.id = 'fs-price-widget';
+            widget.innerHTML = '<h4>Price Monitor</h4><div class="current-price"></div>' +
+                '<div class="preliminary-price" style="display:none"></div><div class="secondary-price"></div>' +
+                '<div class="price-diff" style="display:none"></div>';
+            document.body.appendChild(widget);
         }
+        updateWidgetPrice(originalPriceText(priceCell));
     }
 
     function updateWidgetPrice(rawText) {
         const widget = Utils.$('#fs-price-widget');
-        if (!widget || !rawText) return;
-
-        const cleanText = rawText.trim();
-        const mainPriceMatch = cleanText.match(/([\d\s]+)(\w{3})/);
-
-        if (mainPriceMatch) {
-            const currentVal = parseFloat(mainPriceMatch[1].replace(/\s/g, ''));
-            const currency = mainPriceMatch[2];
-            const lines = cleanText.split(/\n/);
-
-            Utils.$('.current-price', widget).innerText = lines[0];
-            if (lines[1]) Utils.$('.secondary-price', widget).innerText = lines[1];
-
-            const prelimEl = Utils.$('.preliminary-price', widget);
-            chrome.storage.local.get(['currencyRates'], function(res) {
-                const rates = res.currencyRates || {};
-                let kztRate = rates[currency] || 0;
-                if (kztRate > 0) {
-                    const prelimKzt = Math.round(currentVal * kztRate);
-                    prelimEl.style.display = 'block';
-                    prelimEl.innerText = '≈ ' + prelimKzt.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' KZT';
-                }
-            });
-
-            const diffEl = Utils.$('.price-diff', widget);
-            if (lastKnownPrice !== 0 && lastKnownPrice !== currentVal) {
-                const diff = currentVal - lastKnownPrice;
-                diffEl.style.display = 'block';
-                diffEl.className = 'price-diff';
-                widget.style.animation = 'none';
-                widget.offsetHeight;
-
-                if (diff > 0) {
-                    diffEl.innerText = 'Price increased by ' + diff + ' ' + currency;
-                    diffEl.classList.add('price-up');
-                    widget.style.animation = 'flashRed 1s';
-                } else {
-                    diffEl.innerText = 'Price decreased by ' + Math.abs(diff) + ' ' + currency;
-                    diffEl.classList.add('price-down');
-                    widget.style.animation = 'flashGreen 1s';
-                }
-            }
-            lastKnownPrice = currentVal;
+        const price = Utils.parsePrice(rawText);
+        if (!widget || !price) return;
+        setText(Utils.$('.current-price', widget), price.amount + ' ' + price.currency);
+        const converted = conversionRate(price.currency);
+        const rateInfo = ratesForOperator(currentOperatorSource());
+        setText(Utils.$('.secondary-price', widget), price.currency === 'KZT' ? '' : converted
+            ? 'Operator: ' + rateInfo.source + ' | Rate date: ' + (rateInfo.date || 'not provided')
+            : 'Current operator rates unavailable — conversion hidden');
+        const preliminary = Utils.$('.preliminary-price', widget);
+        if (Number.isFinite(converted) && converted > 0) {
+            preliminary.style.display = 'block';
+            setText(preliminary, '≈ ' + Math.round(price.amount * converted).toLocaleString('ru-RU') + ' KZT');
+        } else {
+            preliminary.style.display = 'none';
+            setText(preliminary, '');
         }
+        const difference = Utils.$('.price-diff', widget);
+        if (lastKnownPrice && lastKnownPrice.currency === price.currency && lastKnownPrice.amount !== price.amount) {
+            const diff = price.amount - lastKnownPrice.amount;
+            difference.style.display = 'block';
+            difference.className = 'price-diff ' + (diff > 0 ? 'price-up' : 'price-down');
+            setText(difference, (diff > 0 ? 'Price increased by ' : 'Price decreased by ') + Math.abs(diff) + ' ' + price.currency);
+        } else if (lastKnownPrice && lastKnownPrice.currency !== price.currency) {
+            difference.style.display = 'none';
+            setText(difference, '');
+        }
+        lastKnownPrice = price;
     }
 
     /* ==================== OCR ==================== */
@@ -942,162 +1008,55 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return false;
     }
 
-    async function ocrRecognize(imageOrCanvas) {
-        const loaded = await loadOCREngine();
-        if (!loaded) throw new Error('OCR engine not available');
-
-        const worker = await Tesseract.createWorker('eng');
-        await worker.setParameters({
-            tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK
-        });
-        const { data: { text } } = await worker.recognize(imageOrCanvas);
-        await worker.terminate();
-        return text;
-    }
-
-    async function ocrFromPdf(pdf) {
-        const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale: 2.0 });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport: viewport }).promise;
-        const text = await ocrRecognize(canvas);
-        return text;
-    }
-
-    function readFileAsDataURL(file) {
-        return new Promise(function(resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function() { resolve(reader.result); };
-            reader.onerror = function() { reject(reader.error); };
-            reader.readAsDataURL(file);
-        });
-    }
-
-    async function ocrFromImage(file) {
-        const dataUrl = await readFileAsDataURL(file);
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise(function(resolve, reject) {
-            img.onload = resolve;
-            img.onerror = reject;
-        });
-        const text = await ocrRecognize(img);
-        return text;
-    }
-
     /* ==================== FILE HANDLING (PDF + Image) ==================== */
 
-    function readFileAsArrayBuffer(file) {
-        return new Promise(function(resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function() { resolve(reader.result); };
-            reader.onerror = function() { reject(reader.error); };
-            reader.readAsArrayBuffer(file);
-        });
+    async function readDocument(file) {
+        if (file.size > 25 * 1024 * 1024) throw new Error('File is too large (25 MB max)');
+        if (isFirefox() && !file.type.startsWith('image/')) return parsePdfInBackground(file);
+        return DocumentReader.read(file, { pdfjs: pdfjsLib });
     }
 
     async function handlePdf(file, touristIndex, zoneElement) {
         updateZoneStatus(zoneElement, 'Processing...', 'blue');
-
         try {
-            // Image file — OCR directly
-            if (file.type.startsWith('image/')) {
-                updateZoneStatus(zoneElement, 'Scanning photo...', 'orange');
-                const ocrText = await ocrFromImage(file);
-                if (ocrText && ocrText.trim().length > 20) {
-                    const parsedData = PassportParser.parse(ocrText);
-                    parsedData.ocrUsed = true;
-                    chrome.storage.local.get(['defaultEmail', 'defaultPhone', 'autoFill'], (defaults) => {
-                        parsedData.email = defaults.defaultEmail || '';
-                        parsedData.phone = defaults.defaultPhone || '';
-                        if (defaults.autoFill && parsedData.isValid) {
-                            fillFormSequentially(parsedData, touristIndex, zoneElement);
-                        } else {
-                            showPreviewModal(parsedData, touristIndex, zoneElement);
-                        }
-                    });
-                } else {
-                    updateZoneStatus(zoneElement, 'Photo OCR failed', 'red');
+            const result = await readDocument(file);
+            const defaults = await new Promise(resolve => chrome.storage.local.get(['defaultEmail', 'defaultPhone', 'autoFill'], resolve));
+            for (const record of result.records) {
+                record.email = defaults.defaultEmail || '';
+                record.phone = defaults.defaultPhone || '';
+                if (result.skippedPages) {
+                    record.requiresReview = true;
+                    record.warnings.push('Unrecognized pages: ' + result.skippedPages);
                 }
-                return;
             }
-
-            // PDF file — Firefox uses background, Chrome uses inline
-            var fullText = '';
-            var pdf = null;
-
-            if (isFirefox()) {
-                updateZoneStatus(zoneElement, 'Parsing PDF (bg)...', 'orange');
-                fullText = await parsePdfInBackground(file);
-            } else {
-                const arrayBuffer = await readFileAsArrayBuffer(file);
-                const copy = new Uint8Array(arrayBuffer);
-                ensurePdfWorker();
-                const pdfDoc = await pdfjsLib.getDocument({ data: copy, disableRange: true, disableStream: true, isEvalSupported: false }).promise;
-                pdf = pdfDoc;
-                const page = await pdf.getPage(1);
-                const textContent = await page.getTextContent();
-                fullText = textContent.items.map(item => item.str).join('\n');
+            if (result.records.length > 1) {
+                const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+                const start = available.findIndex(d => d.dataset.peopleinc === String(touristIndex));
+                showGroupFillModal(result.records.map(parsed => ({ parsed, file })), available.slice(Math.max(0, start)), zoneElement);
+                return false;
             }
-
-            let parsedData;
-            let ocrUsed = false;
-
-            if (fullText.trim().length < 20) {
-                if (pdf && !isFirefox()) {
-                    updateZoneStatus(zoneElement, 'No text layer, trying OCR...', 'orange');
-                    const ocrText = await ocrFromPdf(pdf);
-                    if (ocrText && ocrText.trim().length > 20) {
-                        parsedData = PassportParser.parse(ocrText);
-                        ocrUsed = true;
-                    } else {
-                        updateZoneStatus(zoneElement, 'No text found in PDF', 'red');
-                        return;
-                    }
-                } else {
-                    updateZoneStatus(zoneElement, 'No text found in PDF', 'red');
-                    return;
-                }
-            } else {
-                parsedData = PassportParser.parse(fullText);
+            const parsedData = result.records[0];
+            if (!parsedData) throw new Error('No document data found');
+            parsedData.email = defaults.defaultEmail || '';
+            parsedData.phone = defaults.defaultPhone || '';
+            if (defaults.autoFill && parsedData.isValid && !parsedData.ocrUsed && !parsedData.requiresReview) {
+                return await fillFormSequentially(parsedData, touristIndex, zoneElement);
             }
-
-            chrome.storage.local.get(['defaultEmail', 'defaultPhone', 'autoFill'], (defaults) => {
-                parsedData.email = defaults.defaultEmail || '';
-                parsedData.phone = defaults.defaultPhone || '';
-                parsedData.ocrUsed = ocrUsed;
-
-                // Cleanup pdf.js resources
-                if (pdf && typeof pdf.cleanup === 'function') {
-                    pdf.cleanup().then(function() {
-                        if (pdf && typeof pdf.destroy === 'function') return pdf.destroy();
-                    }).catch(function() {});
-                } else if (pdf && typeof pdf.destroy === 'function') {
-                    pdf.destroy().catch(function() {});
-                }
-
-                if (defaults.autoFill && parsedData.isValid && !ocrUsed) {
-                    fillFormSequentially(parsedData, touristIndex, zoneElement);
-                } else {
-                    showPreviewModal(parsedData, touristIndex, zoneElement);
-                }
-            });
-
-        } catch (err) {
-            console.error('[PassportAutoFill] File error:', err);
-            var errMsg = file.type.startsWith('image/') ? 'Photo error' : 'PDF Error';
-            updateZoneStatus(zoneElement, errMsg, 'red');
+            showPreviewModal(parsedData, touristIndex, zoneElement);
+            return false;
+        } catch (error) {
+            updateZoneStatus(zoneElement, error.message || 'Document error', 'red');
+            return false;
         }
     }
 
-    function showPreviewModal(data, touristIndex, zoneElement) {
+    function showPreviewModal(data, touristIndex, zoneElement, onFilled) {
         if (previewModal) previewModal.remove();
+        data = { ...data, requiredFields: getRequiredFormFields(touristIndex) };
 
         const modal = document.createElement('div');
         modal.id = 'fs-preview-modal';
+        modal.fillRequest = data.fillRequest;
 
         const validation = validatePassportData(data);
 
@@ -1114,11 +1073,13 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         modal.innerHTML = `
             <div class="fs-modal-content">
                 <div class="fs-modal-header">
-                    <h3>Extracted Data</h3>
+                    <h3>Extracted Data — Tourist ${Utils.escapeHtml(touristIndex)}</h3>
                     <button class="fs-modal-close">&times;</button>
                 </div>
                 <div class="fs-modal-body">
                     ${ocrWarningHtml}
+                    ${data.requiresReview ? '<div class="fs-ocr-warning">Extraction is uncertain. Verify every field before filling.</div>' : ''}
+                    ${[...(data.errors || []), ...(data.warnings || [])].length ? '<div class="fs-extraction-warnings">' + [...(data.errors || []), ...(data.warnings || [])].map(warning => Utils.escapeHtml(warning)).join('<br>') + '</div>' : ''}
                     <div class="fs-validation-summary ${validation.isValid ? 'success' : 'error'}">
                         <span class="fs-validation-icon">${validation.isValid ? '✓' : '!'}</span>
                         <span>${validation.isValid ? 'Data looks good' : 'Please check highlighted fields'}</span>
@@ -1126,6 +1087,24 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     </div>
 
                     <div class="fs-data-grid">
+                        <div class="fs-field-row"><label for="preview-documentType">Document Type</label><div class="fs-field-input">
+                            <select id="preview-documentType">
+                                <option value="" ${!data.documentType ? 'selected' : ''}>Select</option>
+                                <option value="passport" ${data.documentType === 'passport' ? 'selected' : ''}>Passport</option>
+                                <option value="identity" ${data.documentType === 'identity' ? 'selected' : ''}>Identity card</option>
+                            </select><span class="fs-field-error" id="error-documentType"></span>
+                        </div></div>
+                        <div class="fs-field-row"><label for="preview-nationality">Nationality (ISO code)</label><div class="fs-field-input">
+                            <input id="preview-nationality" value="${Utils.escapeHtml(data.nationality || '')}" maxlength="3">
+                            <span class="fs-field-error" id="error-nationality"></span>
+                        </div></div>
+                        <div class="fs-field-row"><label for="preview-issued">Issue Date</label><div class="fs-field-input">
+                            <input id="preview-issued" value="${Utils.escapeHtml(data.issueDate || '')}" placeholder="DD.MM.YYYY">
+                            <span class="fs-field-error" id="error-issued"></span>
+                        </div></div>
+                        <div class="fs-field-row"><label for="preview-authority">Issuing Authority</label><div class="fs-field-input">
+                            <input id="preview-authority" value="${Utils.escapeHtml(data.authority || '')}">
+                        </div></div>
                         <div class="fs-field-row">
                             <label>Surname</label>
                             <div class="fs-field-input">
@@ -1178,6 +1157,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                             <label>Gender</label>
                             <div class="fs-field-input">
                                 <select id="preview-gender">
+                                    <option value="" ${data.gender !== '1' && data.gender !== '0' ? 'selected' : ''}>Select</option>
                                     <option value="1" ${data.gender === '1' ? 'selected' : ''}>Male</option>
                                     <option value="0" ${data.gender === '0' ? 'selected' : ''}>Female</option>
                                 </select>
@@ -1214,19 +1194,10 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         Utils.$('.fs-btn-cancel', modal).addEventListener('click', () => closeModal());
 
         const fillBtn = Utils.$('.fs-btn-fill', modal);
-        fillBtn.addEventListener('click', () => {
-            const editedData = {
-                ...data,
-                surname: Utils.$('#preview-surname').value.trim(),
-                name: Utils.$('#preview-name').value.trim(),
-                number: Utils.$('#preview-number').value.trim(),
-                iin: Utils.$('#preview-iin').value.trim(),
-                birthDate: Utils.$('#preview-birth').value.trim(),
-                validDate: Utils.$('#preview-valid').value.trim(),
-                gender: Utils.$('#preview-gender').value,
-                email: Utils.$('#preview-email').value.trim(),
-                phone: Utils.$('#preview-phone').value.trim()
-            };
+        let filling = false;
+        fillBtn.addEventListener('click', async () => {
+            if (filling) return;
+            const editedData = readPreviewData(modal, data);
 
             const newValidation = validatePassportData(editedData);
             if (!newValidation.isValid) {
@@ -1234,118 +1205,110 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 return;
             }
 
-            closeModal();
-            fillFormSequentially(editedData, touristIndex, zoneElement);
+            fillBtn.disabled = true;
+            filling = true;
+            try {
+                if (await fillFormSequentially(editedData, touristIndex, zoneElement) && previewModal === modal) {
+                    closeModal();
+                    if (onFilled) await onFilled();
+                }
+            } finally {
+                filling = false;
+                if (previewModal === modal) {
+                    const currentData = readPreviewData(modal, data);
+                    updateModalValidation(modal, currentData, validatePassportData(currentData));
+                }
+            }
         });
 
         modal.addEventListener('click', (e) => {
             if (e.target === modal) closeModal();
         });
 
-        addModalInputListeners(modal);
+        addModalInputListeners(modal, data);
+        updateModalValidation(modal, data, validation);
     }
 
-    function addModalInputListeners(modal) {
-        const iinInput = Utils.$('#preview-iin', modal);
-        if (iinInput) {
-            iinInput.addEventListener('input', function() {
-                this.value = this.value.replace(/\D/g, '').slice(0, 12);
-                const errorEl = Utils.$('#error-iin', modal);
-                this.className = getIINClass(this.value);
-                if (errorEl) errorEl.textContent = getIINError(this.value);
-            });
-        }
+    function readPreviewData(modal, data) {
+        const value = (selector, fallback = '') => String(Utils.$(selector, modal)?.value ?? fallback).trim();
+        return {
+            ...data,
+            documentType: value('#preview-documentType', data.documentType),
+            nationality: value('#preview-nationality', data.nationality).toUpperCase(),
+            issueDate: value('#preview-issued', data.issueDate),
+            authority: value('#preview-authority', data.authority),
+            surname: value('#preview-surname'),
+            name: value('#preview-name'),
+            number: value('#preview-number'),
+            iin: value('#preview-iin'),
+            birthDate: value('#preview-birth'),
+            validDate: value('#preview-valid'),
+            gender: value('#preview-gender'),
+            email: value('#preview-email'),
+            phone: value('#preview-phone')
+        };
+    }
 
-        const validInput = Utils.$('#preview-valid', modal);
-        if (validInput) {
-            validInput.addEventListener('input', function() {
-                const errorEl = Utils.$('#error-valid', modal);
-                this.className = getValidDateClass(this.value);
-                if (errorEl) errorEl.textContent = getValidDateError(this.value);
-            });
-        }
-
-        const emailInput = Utils.$('#preview-email', modal);
-        if (emailInput) {
-            emailInput.addEventListener('input', function() {
-                const errorEl = Utils.$('#error-email', modal);
-                this.className = getEmailClass(this.value);
-                if (errorEl) errorEl.textContent = getEmailError(this.value);
-            });
-        }
+    function addModalInputListeners(modal, data) {
+        const iin = Utils.$('#preview-iin', modal);
+        if (iin) iin.addEventListener('input', function() {
+            this.value = this.value.replace(/\D/g, '').slice(0, 12);
+        });
+        const revalidate = () => {
+            const edited = readPreviewData(modal, data);
+            updateModalValidation(modal, edited, validatePassportData(edited));
+        };
+        modal.addEventListener('input', revalidate);
+        modal.addEventListener('change', revalidate);
     }
 
     function updateModalValidation(modal, data, validation) {
         const summary = Utils.$('.fs-validation-summary', modal);
         if (summary) {
             summary.className = 'fs-validation-summary ' + (validation.isValid ? 'success' : 'error');
-            summary.innerHTML = '<span class="fs-validation-icon">' + (validation.isValid ? '✓' : '!') + '</span>' +
-                '<span>' + (validation.isValid ? 'Data looks good' : 'Please check highlighted fields') + '</span>';
+            summary.textContent = validation.isValid ? 'Data looks good' : validation.warnings.join('; ');
         }
-
-        const fields = ['surname', 'name', 'number'];
-        fields.forEach(field => {
-            const input = Utils.$('#preview-' + (field === 'number' ? 'number' : field), modal);
-            if (input) {
-                input.className = getFieldClass(field, data);
-                const errorEl = Utils.$('#error-' + (field === 'number' ? 'number' : field), modal);
-                if (errorEl) errorEl.textContent = getFieldError(field, data);
-            }
-        });
-
-        const fillBtn = Utils.$('.fs-btn-fill', modal);
-        if (fillBtn) fillBtn.disabled = !validation.isValid;
+        const fields = {
+            surname: 'surname', name: 'name', number: 'number', birthDate: 'birth',
+            issueDate: 'issued', validDate: 'valid', nationality: 'nationality',
+            iin: 'iin', gender: 'gender', email: 'email', phone: 'phone', documentType: 'documentType'
+        };
+        const required = new Set(['surname', 'name', 'number', 'birthDate', 'validDate', 'gender', 'nationality', 'documentType', ...(data.requiredFields || [])]);
+        for (const [key, id] of Object.entries(fields)) {
+            const input = Utils.$('#preview-' + id, modal);
+            if (!input) continue;
+            const result = PassportParser.validateField(key, data[key], { ...data, required: required.has(key) });
+            input.className = result ? result.level : data[key] ? 'success' : '';
+            if (input.setAttribute) input.setAttribute('aria-invalid', String(result?.level === 'error'));
+            const error = Utils.$('#error-' + id, modal);
+            if (error) error.textContent = result?.message || '';
+        }
+        const fillButton = Utils.$('.fs-btn-fill', modal);
+        if (fillButton) fillButton.disabled = !validation.isValid;
     }
 
     function getFieldClass(field, data) {
-        const value = data[field];
-        if (!value || value.length < 2) return 'error';
-        return 'success';
+        return PassportParser.validateField(field, data[field], { ...data, required: true })?.level || 'success';
     }
 
     function getFieldError(field, data) {
-        const value = data[field];
-        if (!value) return 'Required field';
-        if (value.length < 2) return 'Too short';
-        return '';
+        return PassportParser.validateField(field, data[field], { ...data, required: true })?.message || '';
     }
 
     function getIINClass(iin) {
-        if (!iin) return 'error';
-        if (iin.length !== 12) return 'warning';
-        if (!PassportParser.validateIIN(iin)) return 'error';
-        return 'success';
+        return PassportParser.validateField('iin', iin)?.level || (iin ? 'success' : '');
     }
 
     function getIINError(iin) {
-        if (!iin) return 'Required for KZ citizens';
-        if (iin.length !== 12) return 'Must be 12 digits';
-        if (!PassportParser.validateIIN(iin)) return 'Invalid checksum';
-        return '';
+        return PassportParser.validateField('iin', iin)?.message || '';
     }
 
     function getValidDateClass(dateStr) {
-        if (!dateStr) return 'error';
-        const parts = dateStr.split('.');
-        if (parts.length !== 3) return 'error';
-        const date = new Date(parts[2], parts[1] - 1, parts[0]);
-        const now = new Date();
-        const months = (date - now) / (1000 * 60 * 60 * 24 * 30);
-        if (months < 0) return 'error';
-        if (months < 6) return 'warning';
-        return 'success';
+        return PassportParser.validateField('validDate', dateStr, { required: true })?.level || 'success';
     }
 
     function getValidDateError(dateStr) {
-        if (!dateStr) return 'Required';
-        const parts = dateStr.split('.');
-        if (parts.length !== 3) return 'Invalid format (DD.MM.YYYY)';
-        const date = new Date(parts[2], parts[1] - 1, parts[0]);
-        const now = new Date();
-        const months = (date - now) / (1000 * 60 * 60 * 24 * 30);
-        if (months < 0) return 'PASSPORT EXPIRED!';
-        if (months < 6) return 'Expires soon (< 6 months)';
-        return '';
+        return PassportParser.validateField('validDate', dateStr, { required: true })?.message || '';
     }
 
     function getEmailClass(email) {
@@ -1369,10 +1332,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
     function getHumanValue(data) {
         const gender = data.gender === '1' ? 'MR' : 'MRS';
-        if (!data.birthDate) return gender;
-        const parts = data.birthDate.split('.');
-        if (parts.length !== 3) return gender;
-        const birth = new Date(parts[2], parts[1] - 1, parts[0]);
+        const birth = PassportParser.parseDate(data.birthDate);
+        if (!birth) return gender;
         const now = new Date();
         const ageYears = (now - birth) / (1000 * 60 * 60 * 24 * 365.25);
         if (ageYears < 2) return 'INF';
@@ -1380,78 +1341,102 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return gender;
     }
 
-    async function fillFormSequentially(data, index, zoneElement) {
-        const settings = getSiteSettings();
-
-        updateZoneStatus(zoneElement, 'Configuring...', 'orange');
-
-        // Try all selects instantly first, only wait if options not loaded yet
-        const humanValue = getHumanValue(data);
-        const docId = settings.identityDocId || autoDetectIdentityDoc(index);
-        const natId = settings.nationalityId || autoDetectNationality(index);
-
-        // Instant attempt (no waiting — works if options already loaded)
-        let hOk = setSelectValue(index, 'HUMAN', humanValue);
-        let dOk = docId ? setSelectValue(index, 'IDENTITY_DOCUMENT', docId) : true;
-        let nOk = natId ? setSelectValue(index, 'NATIONALITY', natId) : true;
-
-        // Only wait+retry for selects that failed (options not loaded yet)
-        if (!hOk) await fillSelectWithRetry(index, 'HUMAN', humanValue, 2000);
-        if (!dOk) await fillSelectWithRetry(index, 'IDENTITY_DOCUMENT', docId, 2000);
-        if (!nOk) await fillSelectWithRetry(index, 'NATIONALITY', natId, 2000);
-
-        updateZoneStatus(zoneElement, 'Filling...', 'orange');
-
-        setInputValue(index, 'LASTNAME_LNAME', data.surname);
-        setInputValue(index, 'FIRSTNAME_LNAME', data.name);
-        setInputValue(index, 'BORN', data.birthDate);
-        setInputValue(index, 'PNUMBER', data.number);
-        setInputValue(index, 'PGIVEN', data.issueDate);
-        setInputValue(index, 'PVALID', data.validDate);
-        setInputValue(index, 'PGIVENORG', data.authority);
-        setInputValue(index, 'INN', data.iin);
-        setInputValue(index, 'EMAIL', data.email);
-        setInputValue(index, 'PHONE', data.phone);
-
-        if (settings.forceKAZSeries) {
-            setInputValue(index, 'PSERIE', 'KAZ');
-        } else {
-            setInputValue(index, 'PSERIE', data.pserie || '');
-        }
-
-        if (!setSelectValue(index, 'MALE', data.gender)) {
-            await fillSelectWithRetry(index, 'MALE', data.gender, 2000);
-        }
-
-        checkPassportExpiryHighlight(data, index);
-
-        updateZoneStatus(zoneElement, 'Done!', 'green');
-
-        logFillOperation(data);
-
-        await Utils.sleep(300);
-        clickRecalculate();
+    function getRequiredFormFields(index) {
+        const optionalRequired = { PGIVEN: 'issueDate', MOBILE: 'phone', PHONE: 'phone', EMAIL: 'email' };
+        return Object.entries(optionalRequired).filter(([key]) => {
+            const input = Utils.$(`input[name*="[${index}][${key}]"]`);
+            return input && (input.required || input.classList.contains('required'));
+        }).map(([, key]) => key);
     }
 
-    function fillFromTemplate(template, index, zoneElement) {
+    async function fillFormSequentially(data, index, zoneElement) {
+        const settings = getSiteSettings();
+        const field = (tag, key) => Utils.$(`${tag}[name*="[${index}][${key}]"]`);
+        data = { ...data, requiredFields: getRequiredFormFields(index) };
+        const validation = validatePassportData(data);
+        if (!validation.isValid) {
+            updateZoneStatus(zoneElement, 'Check passport data', 'red');
+            showPreviewModal(data, index, zoneElement);
+            return false;
+        }
+
+        updateZoneStatus(zoneElement, 'Configuring...', 'orange');
+        if (!await fillNationalityWithRetry(index, data.nationality)) {
+            updateZoneStatus(zoneElement, 'Document nationality not available', 'red');
+            return false;
+        }
+        const humanValue = getHumanValue(data);
+        if (field('select', 'HUMAN') && !await fillSelectWithRetry(index, 'HUMAN', humanValue)) {
+            updateZoneStatus(zoneElement, 'Passenger category not available', 'red');
+            return false;
+        }
+        // Nationality changes may asynchronously rebuild document options.
+        await Utils.sleep(200);
+        if (!await fillIdentityDocumentWithRetry(index, settings.identityDocId, data.documentType || 'passport', 3000)) {
+            updateZoneStatus(zoneElement, 'Document type not available', 'red');
+            return false;
+        }
+
+        updateZoneStatus(zoneElement, 'Filling...', 'orange');
+        const values = {
+            LASTNAME_LNAME: data.surname, FIRSTNAME_LNAME: data.name, BORN: data.birthDate,
+            PNUMBER: data.number, PGIVEN: data.issueDate, PVALID: data.validDate,
+            PGIVENORG: data.authority, INN: data.iin || '', EMAIL: data.email || '',
+            PSERIE: settings.forceKAZSeries && /^(KAZ|KZ)$/i.test(data.nationality) ? 'KAZ' : data.pserie || ''
+        };
+        for (const [key, value] of Object.entries(values)) {
+            // Do not erase an operator/user value when the document has no issuance information.
+            if (['PGIVEN', 'PGIVENORG'].includes(key) && !value) continue;
+            setInputValue(index, key, value);
+        }
+        for (const key of ['MOBILE', 'PHONE']) {
+            if (field('input', key)) setInputValue(index, key, data.phone || '');
+        }
+        if (field('select', 'MALE') && !await fillSelectWithRetry(index, 'MALE', data.gender)) return false;
+
+        const mandatory = ['LASTNAME_LNAME', 'FIRSTNAME_LNAME', 'BORN', 'PNUMBER', 'PVALID'];
+        const filled = mandatory.every(key => field('input', key)?.value === String(values[key]));
+        const contactsFilled = ['MOBILE', 'PHONE'].every(key => {
+            const input = field('input', key);
+            return !input || input.value === (data.phone || '');
+        });
+        const countryValue = autoDetectNationality(index, data.nationality);
+        const selectedCountry = field('select', 'NATIONALITY')?.value === countryValue;
+        const docValue = autoDetectIdentityDoc(index, data.documentType || 'passport');
+        const selectedDoc = field('select', 'IDENTITY_DOCUMENT')?.value === docValue;
+        if (!filled || !contactsFilled || !selectedCountry || !selectedDoc) {
+            updateZoneStatus(zoneElement, 'Form changed; check fields before booking', 'red');
+            return false;
+        }
+        checkPassportExpiryHighlight(data, index);
+        updateZoneStatus(zoneElement, 'Done!', 'green');
+        logFillOperation(data);
+        await Utils.sleep(300);
+        clickRecalculate();
+        return true;
+    }
+
+    function fillFromTemplate(template, index, zoneElement, fillRequest) {
         const data = {
-            surname: template.surname,
-            name: template.name,
-            number: template.number,
-            iin: template.iin,
-            birthDate: template.birthDate,
+            ...template,
+            surname: template.surname || '',
+            name: template.givenName !== undefined ? template.givenName : template.name || '',
+            number: template.number ?? template.passport ?? '',
+            iin: template.iin || '',
+            birthDate: template.birthDate || '',
             issueDate: template.issueDate || '',
-            validDate: template.validDate,
-            gender: template.gender,
+            validDate: template.validDate || '',
+            gender: template.gender || '',
             email: template.email || '',
             phone: template.phone || '',
-            authority: 'MIA OF KAZAKHSTAN',
+            authority: template.authority || '',
             pserie: template.pserie || '',
-            nationality: 'KAZ',
-            isValid: true,
-            ocrUsed: false
+            nationality: template.nationality ?? 'KAZ',
+            documentType: template.documentType ?? 'passport',
+            ocrUsed: false,
+            fillRequest
         };
-        fillFormSequentially(data, index, zoneElement);
+        return fillFormSequentially(data, index, zoneElement);
     }
 
     function logFillOperation(data) {
@@ -1474,32 +1459,17 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function validatePassportData(data) {
-        const warnings = [];
-        let isValid = true;
-
-        if (!data.surname || data.surname.length < 2) warnings.push('Surname is too short or missing');
-        if (!data.name || data.name.length < 2) warnings.push('Name is too short or missing');
-        if (!data.number) { warnings.push('Passport number is missing'); isValid = false; }
-        if (!data.birthDate) { warnings.push('Birth date is missing'); isValid = false; }
-
-        if (data.validDate) {
-            const parts = data.validDate.split('.');
-            if (parts.length === 3) {
-                const expiryDate = new Date(parts[2], parts[1] - 1, parts[0]);
-                const now = new Date();
-                const monthsValid = (expiryDate - now) / (1000 * 60 * 60 * 24 * 30);
-                if (monthsValid < 0) { warnings.push('PASSPORT EXPIRED!'); isValid = false; }
-                else if (monthsValid < 6) warnings.push('Passport expires in less than 6 months');
+        const validation = PassportParser.validatePassportData(data);
+        const warnings = [...validation.warnings];
+        let isValid = validation.isValid;
+        for (const key of new Set(['nationality', 'documentType', ...(data.requiredFields || [])])) {
+            const result = PassportParser.validateField(key, data[key], { ...data, required: true });
+            if (result && result.level === 'error') {
+                warnings.push(key + ': ' + result.message);
+                isValid = false;
             }
-        } else {
-            warnings.push('Passport expiry date is missing');
         }
-
-        if (data.iin && data.iin.length === 12) {
-            if (!PassportParser.validateIIN(data.iin)) warnings.push('IIN checksum validation failed');
-        }
-
-        return { isValid, warnings };
+        return { isValid, warnings: [...new Set(warnings)] };
     }
 
     function clickRecalculate() {
@@ -1513,12 +1483,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function checkPassportExpiryHighlight(data, index) {
-        if (!data.validDate) return;
-
-        const parts = data.validDate.split('.');
-        if (parts.length !== 3) return;
-
-        const expiryDate = new Date(parts[2], parts[1] - 1, parts[0]);
+        const expiryDate = PassportParser.parseDate(data.validDate);
+        if (!expiryDate) return;
         const now = new Date();
         const monthsValid = (expiryDate - now) / (1000 * 60 * 60 * 24 * 30);
 
@@ -1573,62 +1539,27 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function setSelectValue(index, namePart, value) {
-        if (value === undefined || value === null || value === '') return false;
+        if (value === undefined || value === null || value === '' || value === '-2147483647') return false;
         const select = Utils.$(`select[name*="[${index}][${namePart}]"]`);
         if (!select) return false;
-
-        // If options not loaded yet (0 or 1 placeholder), return false
-        if (select.options.length <= 1) return false;
-
-        // Find matching option
-        let found = false;
-        for (let i = 0; i < select.options.length; i++) {
-            if (String(select.options[i].value) === String(value)) {
-                select.selectedIndex = i;
-                found = true;
-                break;
-            }
+        const option = Array.from(select.options).find(option => !option.disabled && String(option.value) === String(value));
+        if (!option) return false;
+        const changed = select.value !== String(value);
+        select.value = String(value);
+        const chosen = select.nextElementSibling;
+        if (chosen?.classList.contains('chosen-container')) {
+            const label = Utils.$('.chosen-single span', chosen);
+            if (label && label.textContent !== option.text) label.textContent = option.text;
         }
-        if (!found) {
-            for (let i = 0; i < select.options.length; i++) {
-                var optVal = String(select.options[i].value);
-                var optText = (select.options[i].text || '').toLowerCase();
-                if (optVal.indexOf(String(value)) === 0 || String(value).indexOf(optVal) === 0 ||
-                    optText.includes(String(value).toLowerCase())) {
-                    select.selectedIndex = i;
-                    found = true;
-                    break;
-                }
-            }
+        if (changed) {
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            select.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        if (!found) return false;
-
-        select.value = select.options[select.selectedIndex].value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        select.dispatchEvent(new Event('input', { bubbles: true }));
-
-        // Update chosen container
-        var chosenContainer = select.nextElementSibling;
-        if (chosenContainer && chosenContainer.classList.contains('chosen-container')) {
-            var chosenSpan = Utils.$('.chosen-single span', chosenContainer);
-            var opt = select.options[select.selectedIndex];
-            if (opt && chosenSpan) chosenSpan.textContent = opt.text;
-
-            if (typeof window.jQuery !== 'undefined') {
-                try {
-                    window.jQuery(select).val(select.value);
-                    window.jQuery(select).trigger('chosen:updated');
-                    window.jQuery(select).trigger('change');
-                } catch(e) {}
-            }
-        }
-        if (typeof window.jQuery !== 'undefined' && !chosenContainer) {
-            try { window.jQuery(select).val(select.value); window.jQuery(select).trigger('change'); } catch(e) {}
-        }
-        return true;
+        return select.value === String(value);
     }
 
     function updateZoneStatus(element, text, color) {
+        if (!element) return;
         const span = Utils.$('.fs-status-text', element);
         if (!span) return;
         span.innerText = text;
@@ -1666,22 +1597,13 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function getCurrentPrice() {
-        var priceCell = Utils.$('.CLAIMPRICE');
-        if (priceCell) {
-            var match = priceCell.innerText.match(/([\d\s,.]+)\s*(USD|EUR|RUB|KZT|UZS|KGS|AZN)/i);
-            if (match) return { amount: parseFloat(match[1].replace(/[\s,]/g, '')), currency: match[2].toUpperCase() };
-        }
-        var bronBtn = Utils.$('.bron.price_button');
-        if (bronBtn) {
-            var price = bronBtn.getAttribute('data-cat-price');
-            var curr = bronBtn.getAttribute('data-currency_title');
-            if (price) return { amount: parseFloat(price), currency: curr || 'USD' };
-        }
-        var expandBtn = Utils.$('.expand.price_button');
-        if (expandBtn) {
-            var price2 = expandBtn.getAttribute('data-cat-price');
-            var curr2 = expandBtn.getAttribute('data-currency_title');
-            if (price2) return { amount: parseFloat(price2), currency: curr2 || 'USD' };
+        const cell = Utils.$('.CLAIMPRICE');
+        if (cell) return Utils.parsePrice(originalPriceText(cell));
+        for (const selector of ['.bron.price_button', '.expand.price_button']) {
+            const button = Utils.$(selector);
+            if (!button) continue;
+            const price = Utils.parsePrice(button.getAttribute('data-cat-price') + ' ' + (button.getAttribute('data-currency_title') || ''));
+            if (price) return price;
         }
         return null;
     }
@@ -1721,7 +1643,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 'font-family:Arial,sans-serif;animation:slideUp 0.3s ease;';
 
             var allOperators = [
-                { id: 'Fstravel', url: 'https://online.fstravel.asia/search_hotel?' },
+                { id: 'Fstravel', url: 'https://b2b.fstravel.com/' },
                 { id: 'Kompastour', url: 'https://online.kz.kompastour.com/search_hotel?' },
                 { id: 'KazUnion', url: 'https://online.kazunion.com/search_hotel?' },
                 { id: 'JoinUp', url: 'https://online.joinup.kz/search_hotel?' },
@@ -1732,8 +1654,14 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             var now = Date.now();
             var pricesHtml = '';
             var hasAnyPrice = false;
-            var bestPrice = null;
-            var bestOperator = null;
+            const comparable = allOperators.map(op => ({ ...savedPrices[op.id], id: op.id }))
+                .filter(price => Number.isFinite(price.price) && price.price > 0 && now - price.timestamp <= 30 * 60000);
+            let bestOperator = null;
+            const rate = price => conversionRate(price.currency, { anextour: 'anex', selfietravel: 'selfie' }[price.id.toLowerCase()] || price.id.toLowerCase());
+            if (comparable.length && comparable.every(price => rate(price))) {
+                const amount = price => price.price * rate(price);
+                bestOperator = comparable.reduce((best, price) => amount(price) < amount(best) ? price : best).id;
+            }
 
             allOperators.forEach(function(op) {
                 var saved = savedPrices[op.id];
@@ -1743,10 +1671,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
                 if (saved && !isStale) {
                     hasAnyPrice = true;
-                    if (bestPrice === null || saved.price < bestPrice) {
-                        bestPrice = saved.price;
-                        bestOperator = op.id;
-                    }
                     pricesHtml += '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #f0f0f0;' + (isCurrent ? 'background:#e3f2fd;' : '') + '">' +
                         '<div>' +
                         '<div style="font-weight:600;font-size:13px;color:#333;">' + op.id + (isCurrent ? ' (current)' : '') + '</div>' +
@@ -1811,71 +1735,50 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
     /* ==================== EXTRACT RATES FROM PAGE ==================== */
 
-    function extractRatesFromPage() {
-        try {
-            var rates = {};
-            var date = '';
+    function ratesForOperator(source) {
+        const rates = extractedPageRates?.source === source ? extractedPageRates : operatorRates[source] || pageRates;
+        return Utils.isUsableRates(rates, source) ? rates : null;
+    }
 
-            // Pattern 1: SAMO-Tour currency table
-            var samoTable = document.querySelector('table.currency, table[class*="currency"]');
-            if (samoTable) {
-                var ths = samoTable.querySelectorAll('th[data-currency]');
-                var firstRow = samoTable.querySelector('tr');
-                if (firstRow) {
-                    var dateM = firstRow.innerText.match(/(\d{2}\.\d{2}\.\d{4})/);
-                    if (dateM) date = dateM[1];
-                }
-                if (ths.length > 0) {
-                    var symbolMap = { '\u20AC': 'EUR', '$': 'USD', '\u20BD': 'RUB', '\u00A3': 'GBP' };
-                    var secondRow = firstRow ? firstRow.nextElementSibling : null;
-                    if (secondRow) {
-                        var tds = secondRow.querySelectorAll('td');
-                        ths.forEach(function(th, idx) {
-                            var symbol = th.innerText.trim();
-                            var code = symbolMap[symbol];
-                            if (!code) return;
-                            var td = tds[idx];
-                            if (td) {
-                                var match = td.innerText.match(/([\d\s,.]+)/);
-                                if (match) {
-                                    var val = parseFloat(match[1].replace(/[\s,]/g, ''));
-                                    if (val > 0) rates[code] = val;
-                                }
-                            }
-                        });
-                    }
-                }
-            }
+    function conversionRate(currency, source = currentOperatorSource()) {
+        if (currency === 'KZT') return 1;
+        if (!source) return null;
+        const value = ratesForOperator(source)?.[currency];
+        return Number.isFinite(value) && value > 0 ? value : null;
+    }
 
-            // Pattern 2: Fstravel currency-row-block
-            if (Object.keys(rates).length === 0) {
-                var currBlock = document.querySelector('.currency-row-block');
-                if (currBlock) {
-                    var html = currBlock.innerHTML;
-                    var patterns = [
-                        { code: 'USD', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*KZT/i },
-                        { code: 'EUR', regex: /1\s*EUR[^\d]*(\d+\.?\d*)\s*KZT/i },
-                        { code: 'RUB', regex: /1\s*RUB[^\d]*(\d+\.?\d*)\s*KZT/i }
-                    ];
-                    patterns.forEach(function(p) {
-                        var m = html.match(p.regex);
-                        if (m) rates[p.code] = parseFloat(m[1]);
-                    });
-                    var dateM2 = currBlock.innerText.match(/(\d{2}\.\d{2}\.\d{4})/);
-                    if (dateM2) date = dateM2[1];
-                }
-            }
+    function currentOperatorSource() {
+        const detected = Utils.operatorSourceForUrl(window.location.href);
+        if (detected) return detected;
+        const site = (customSiteId || '').toLowerCase();
+        return { anextour: 'anex', selfietravel: 'selfie' }[site] || site;
+    }
 
-            if (Object.keys(rates).length > 0) {
-                rates.date = date || new Date().toLocaleDateString('ru-RU');
-                rates.source = detectSiteId();
-                chrome.storage.local.set({ currencyRates: rates, currencyRatesDate: rates.date });
-                return rates;
-            }
-        } catch(e) {
-            console.error('[PassportAutoFill] extractRates error:', e);
+    function extractRatesFromPage(force = false) {
+        const source = currentOperatorSource();
+        if (!source) return null;
+        // Inspect only currency widgets and their data, never the booking form or credentials.
+        const html = Array.from(document.querySelectorAll('table.currency, table[class*="currency"], .anex-custom-currency-block, .currency-row-block, script'))
+            .filter(el => el.tagName !== 'SCRIPT' || el.textContent.includes('samo.CROSS_RATES'))
+            .map(el => el.outerHTML).join('\n');
+        const parsed = Utils.parseOperatorRates(html, source);
+        if (!parsed) return null;
+        const sourceUrl = new URL(window.location.href);
+        const stale = !!parsed.date && parsed.date !== Utils.rateDate();
+        const rates = { ...parsed, source, sourceUrl: sourceUrl.origin + sourceUrl.pathname, stale,
+            error: stale ? 'Operator has not published a current rate' : null };
+        const previous = extractedPageRates && { ...extractedPageRates };
+        if (previous) delete previous.fetchedAt;
+        if (force || JSON.stringify(previous) !== JSON.stringify(rates)) {
+            extractedPageRates = { ...rates, fetchedAt: Date.now() };
+            const savedRates = extractedPageRates;
+            chrome.runtime.sendMessage({ action: 'saveOperatorRates', rates: savedRates }, function(response) {
+                // Reading lastError prevents an unchecked runtime error after an extension reload.
+                if (chrome.runtime.lastError) return;
+                if (response?.rates && extractedPageRates === savedRates) extractedPageRates = response.rates;
+            });
         }
-        return null;
+        return extractedPageRates;
     }
 
     /* ==================== UNIFIED OBSERVER ==================== */
@@ -1916,15 +1819,16 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     setInterval(closeSamoPopup, 2000);
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function() { tryAutoLogin(); debouncedInit(); retryInit(10); });
+        document.addEventListener('DOMContentLoaded', function() { initManualValidation(); tryAutoLogin(); debouncedInit(); retryInit(10); });
     } else {
+        initManualValidation();
         tryAutoLogin();
         debouncedInit();
         retryInit(10);
     }
 
     const observer = new MutationObserver(debouncedInit);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
 
     /* ==================== KEYBOARD SHORTCUT ==================== */
 
@@ -1944,6 +1848,13 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             sendResponse({ pong: true });
         }
 
+        if (message.action === 'extractCurrencyRates') {
+            const rates = extractRatesFromPage(true);
+            const success = Utils.isUsableRates(rates, currentOperatorSource());
+            sendResponse({ success, rates, error: success ? null : rates?.error || 'Current operator rates are unavailable on this page' });
+            return false;
+        }
+
         if (message.action === 'fillTemplate') {
             const tpl = message.template;
             const touristDivs = Utils.$$('div.tourist');
@@ -1955,112 +1866,80 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             const index = available[0].dataset.peopleinc;
             const zone = Utils.$('.fs-passport-dropzone', available[0].parentElement) ||
                          Utils.$('.fs-passport-dropzone', available[0].closest('fieldset'));
-            fillFromTemplate(tpl, index, zone);
-            sendResponse({ success: true });
+            const fillRequest = {};
+            fillFromTemplate(tpl, index, zone, fillRequest).then(function(success) {
+                sendResponse({ success, pendingPreview: !success && previewModal?.fillRequest === fillRequest,
+                    error: success ? undefined : 'Document data or required form fields could not be filled' });
+            }).catch(function(error) { sendResponse({ success: false, error: error.message }); });
+            return true;
         }
     });
 
     /* ==================== CURRENCY CONVERTER ==================== */
 
     const CurrencyConverter = {
-        rates: { USD: 504.0, EUR: 598.0, RUB: 6.5, UZS: 0.041, KGS: 5.77, AZN: 296.0, GEL: 186.0, TRY: 15.0, THB: 14.0, AED: 137.0, CNY: 69.0, INR: 6.0, VND: 0.02, MYR: 107.0, IDR: 0.031, MVR: 32.0 },
-        initialized: false,
-
-        init: function() {
-            if (this.initialized) return;
-
-            const path = window.location.pathname;
-            const isB2B = path.includes('/bron') || path.includes('/search_tour') || path.includes('/menu');
-            if (!isB2B) return;
-
-            this.extractRates();
-            this.convertAllPrices();
-            this.initialized = true;
-        },
-
-        extractRates: function() {
-            const currencyBlock = document.querySelector('.currency-row-block');
-            if (!currencyBlock) return;
-
-            const html = currencyBlock.innerHTML;
-            const patterns = [
-                { code: 'USD', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*KZT/i },
-                { code: 'EUR', regex: /1\s*EUR[^\d]*(\d+\.?\d*)\s*KZT/i },
-                { code: 'RUB', regex: /1\s*RUB[^\d]*(\d+\.?\d*)\s*KZT/i }
-            ];
-
-            const crossPatterns = [
-                { code: 'UZS', regex: /1\s*EUR[^\d]*(\d+\.?\d*)\s*UZS/i, calc: (rate) => 1 / (rate / this.rates.EUR) },
-                { code: 'KGS', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*KGS/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'AZN', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*AZN/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'GEL', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*GEL/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'TRY', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*TRY/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'THB', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*THB/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'AED', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*AED/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'CNY', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*CNY/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'VND', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*VND/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'MYR', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*MYR/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'IDR', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*IDR/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'INR', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*INR/i, calc: (rate) => this.rates.USD / rate },
-                { code: 'MVR', regex: /1\s*USD[^\d]*(\d+\.?\d*)\s*MVR/i, calc: (rate) => this.rates.USD / rate }
-            ];
-
-            patterns.forEach(item => {
-                const match = html.match(item.regex);
-                if (match) this.rates[item.code] = parseFloat(match[1]);
-            });
-
-            crossPatterns.forEach(item => {
-                const match = html.match(item.regex);
-                if (match && this.rates.EUR) {
-                    this.rates[item.code] = item.calc(parseFloat(match[1]));
-                }
-            });
-
-            chrome.storage.local.set({ currencyRates: this.rates });
-        },
-
+        init: function() { this.convertAllPrices(); },
         convertAllPrices: function() {
-            const selectors = [
-                '.CLAIMPRICE', '.amount_money', '.commission_money',
-                '.cells.price .content', '.PRICE_DETAIL td', '.fcontent .content'
-            ];
-            selectors.forEach(selector => {
-                document.querySelectorAll(selector).forEach(el => {
-                    this.convertPriceElement(el);
-                });
-            });
+            const selectors = '.CLAIMPRICE, .amount_money, .commission_money, .cells.price .content, .PRICE_DETAIL td, .fcontent .content';
+            document.querySelectorAll(selectors).forEach(element => this.convertPriceElement(element));
         },
-
-        convertPriceElement: function(el) {
-            if (el.dataset.fsConverted === 'true') return;
-            const text = el.textContent || el.innerText;
-            const priceMatch = text.match(/([\d\s]+\.?\d*)\s*(EUR|USD|RUB|UZS|KGS|AZN|GEL|TRY|THB|AED|CNY|INR|VND|MYR|IDR|MVR)/i);
-            if (!priceMatch) return;
-
-            const amount = parseFloat(priceMatch[1].replace(/\s/g, ''));
-            const currency = priceMatch[2].toUpperCase();
-            const rate = this.rates[currency];
-            if (!rate || isNaN(amount)) return;
-
-            const kzt = Math.round(amount * rate);
-            const formattedKzt = this.formatNumber(kzt);
-
-            const kztSpan = document.createElement('span');
-            kztSpan.className = 'fs-price-kzt';
-            kztSpan.textContent = ` (≈ ${formattedKzt} ₸)`;
-
-            el.appendChild(kztSpan);
-            el.dataset.fsConverted = 'true';
-        },
-
-        formatNumber: function(num) {
-            return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+        convertPriceElement: function(element) {
+            const price = Utils.parsePrice(originalPriceText(element));
+            let span = Array.from(element.children).find(child => child.classList.contains('fs-price-kzt'));
+            const rate = price && price.currency !== 'KZT' && conversionRate(price.currency);
+            if (!price || !Number.isFinite(rate) || rate <= 0) {
+                if (span) span.remove();
+                return;
+            }
+            if (!span) {
+                span = document.createElement('span');
+                span.className = 'fs-price-kzt';
+                element.appendChild(span);
+            }
+            const kzt = Math.round(price.amount * rate);
+            setText(span, ' (≈ ' + kzt.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' ₸)');
         }
     };
 
+    chrome.storage.local.get(['currencyRates', 'operatorRates', 'rateSource'], function(result) {
+        pageRates = result.currencyRates || {};
+        operatorRates = result.operatorRates || {};
+        selectedRateSource = result.rateSource || 'auto';
+        initPriceWidget();
+        CurrencyConverter.init();
+        const source = currentOperatorSource();
+        if (!ratesForOperator(source) && Utils.operatorSourceForUrl(window.location.href)) {
+            chrome.runtime.sendMessage({ action: 'fetchCurrencyRates', source }, function(response) {
+                if (chrome.runtime.lastError || !response?.success) return;
+                operatorRates[source] = response.rates;
+                initPriceWidget();
+                CurrencyConverter.init();
+            });
+        }
+    });
+    if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function(changes, area) {
+        if (area !== 'local') return;
+        if (changes.rateSource) {
+            selectedRateSource = changes.rateSource.newValue || 'auto';
+            debouncedInit();
+        }
+        if (changes.currencyRates) {
+            pageRates = changes.currencyRates.newValue || {};
+        }
+        if (changes.operatorRates) operatorRates = changes.operatorRates.newValue || {};
+        if (changes.currencyRates || changes.operatorRates) {
+            initPriceWidget();
+            CurrencyConverter.init();
+        }
+    });
+
     window.PassportAutoFill = {
         getSiteSettings,
+        selectIdentityDocumentOption,
+        fillIdentityDocumentWithRetry,
+        validateTouristField,
+        addModalInputListeners,
+        setSelectValue,
         initDropZones,
         initPriceWidget,
         handlePdf,

@@ -8,10 +8,15 @@ const FILES = [
     'background.js', 'content.js', 'passport-parser.js', 'i18n.js',
     'popup.html', 'popup.js', 'style.css',
     'lib/pdf.min.js', 'lib/pdf.worker.min.js', 'lib/utils.js', 'lib/tesseract.min.js',
+    'lib/tesseract.min.js.LICENSE.txt', 'lib/tesseract', 'lib/document-reader.js',
     'icons/icon.png', 'icons/icon16.png', 'icons/icon48.png'
 ];
 
 function copyFile(src, dest) {
+    if (fs.statSync(src).isDirectory()) {
+        fs.cpSync(src, dest, { recursive: true });
+        return;
+    }
     const dir = path.dirname(dest);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.copyFileSync(src, dest);
@@ -24,7 +29,6 @@ function buildChrome() {
     const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
     delete manifest.browser_specific_settings;
     manifest.background = { service_worker: 'background.js' };
-    manifest.permissions = manifest.permissions.concat(['webNavigation']);
     if (manifest.optional_permissions) {
         manifest.optional_host_permissions = manifest.optional_permissions;
         delete manifest.optional_permissions;
@@ -52,8 +56,7 @@ function buildFirefox() {
     if (manifest.background && manifest.background.service_worker) {
         delete manifest.background.service_worker;
     }
-    manifest.background = { scripts: ['lib/pdf.min.js', 'lib/utils.js', 'i18n.js', 'passport-parser.js', 'background.js'] };
-    manifest.permissions = manifest.permissions.filter(p => p !== 'webNavigation');
+    manifest.background = { scripts: ['lib/pdf.min.js', 'lib/utils.js', 'i18n.js', 'passport-parser.js', 'lib/tesseract.min.js', 'lib/document-reader.js', 'background.js'] };
     if (manifest.optional_host_permissions) delete manifest.optional_host_permissions;
 
     // 4. web_accessible_resources — Firefox uses different format

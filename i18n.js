@@ -108,6 +108,7 @@ var I18N = {
         'domain_added': 'Домен добавлен!',
         'invalid_pattern': 'Неверный формат. Используйте *://*.example.com/*',
         'already_exists': 'Такой домен уже есть',
+        'permission_required': 'Разрешите доступ к сайту для добавления домена',
         'adult': 'ВЗРОСЛЫЙ (18+)',
         'child': 'РЕБЁНОК (2-17)',
         'infant': 'МЛАДЕНЕЦ (0-2)',
@@ -230,6 +231,7 @@ var I18N = {
         'domain_added': 'Domain added!',
         'invalid_pattern': 'Invalid pattern. Use *://*.example.com/*',
         'already_exists': 'Pattern already exists',
+        'permission_required': 'Allow site access to add this domain',
         'adult': 'ADULT (18+)',
         'child': 'CHILD (2-17)',
         'infant': 'INFANT (0-2)',
@@ -252,7 +254,9 @@ function t(key) {
 }
 
 function setLang(lang) {
+    lang = Object.prototype.hasOwnProperty.call(I18N, lang) ? lang : 'ru';
     currentLang = lang;
+    if (typeof self !== 'undefined') self.currentLang = lang;
     chrome.storage.local.set({ language: lang });
     document.documentElement.lang = lang;
     applyTranslations();

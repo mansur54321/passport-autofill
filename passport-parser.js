@@ -6,7 +6,8 @@ const PassportParser = (function() {
         'PASSPORT', 'CODE', 'STATE', 'KAZ', 'SURNAME', 'GIVEN', 'NAMES',
         'NATIONALITY', 'DATE', 'BIRTH', 'SEX', 'PLACE', 'ISSUE', 'EXPIRY',
         'AUTHORITY', 'MINISTRY', 'INTERNAL', 'AFFAIRS', 'REPUBLIC', 'KAZAKHSTAN',
-        'ID', 'MRZ', 'DOCUMENT', 'TYPE', 'OF', 'THE'
+        'ID', 'MRZ', 'DOCUMENT', 'TYPE', 'OF', 'THE', 'IIN', 'IDENTITY', 'CARD',
+        'ISSUING', 'PERSONAL', 'NUMBER', 'NAME', 'FIRST', 'LAST', 'VALID', 'UNTIL', 'COUNTRY', 'OBSERVATIONS'
     ];
 
     function validateIIN(iin) {
@@ -47,65 +48,63 @@ const PassportParser = (function() {
         }
 
         const century = parseInt(iin[6]);
-        let yearPrefix;
-        if (century <= 2) yearPrefix = '18';
-        else if (century <= 4) yearPrefix = '19';
-        else yearPrefix = '20';
+        if (century < 1 || century > 6) {
+            return { valid: false, error: 'Invalid century/gender digit' };
+        }
 
-        const year = yearPrefix + iin.substring(0, 2);
+        const year = (17 + Math.ceil(century / 2)) + iin.substring(0, 2);
         const month = iin.substring(2, 4);
         const day = iin.substring(4, 6);
+        const birthDate = day + '.' + month + '.' + year;
+        const parsedBirthDate = parseDate(birthDate);
+        if (!parsedBirthDate || parsedBirthDate > new Date()) {
+            return { valid: false, error: 'Invalid birth date' };
+        }
 
         return {
             valid: true,
             info: {
-                birthDate: day + '.' + month + '.' + year,
+                birthDate,
                 gender: (century % 2 === 1) ? '1' : '0'
             }
         };
     }
 
     function extractFromIIN(iin) {
-        if (!validateIIN(iin)) return null;
+        const result = validateIINFull(iin);
+        return result.valid ? result.info : null;
+    }
 
-        const century = parseInt(iin[6]);
-        let yearPrefix;
-        switch (century) {
-            case 1: case 2: yearPrefix = '18'; break;
-            case 3: case 4: yearPrefix = '19'; break;
-            case 5: case 6: yearPrefix = '20'; break;
-            default: return null;
-        }
+    function isTD1Line(line) {
+        return /^[ACI][A-Z<][A-Z0-9<]{28}$/.test(line);
+    }
 
-        const year = yearPrefix + iin.substring(0, 2);
-        const month = iin.substring(2, 4);
-        const day = iin.substring(4, 6);
-        const gender = (century % 2 === 1) ? '1' : '0';
-
-        return {
-            gender: gender,
-            birthDate: `${day}.${month}.${year}`
-        };
+    function isTD3Line(line) {
+        return /^P[A-Z<][A-Z0-9<]{42}$/.test(line);
     }
 
     function parseMRZ(text) {
-        const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 30);
-        
-        for (let i = 0; i < lines.length - 1; i++) {
-            const line1 = lines[i];
-            const line2 = lines[i + 1];
+        const lines = text.split('\n').map(l => l.trim().toUpperCase()).filter(Boolean);
+        let sawCandidate = false;
 
-            if (line1.length >= 30 && line2.length >= 28) {
-                const isTD1 = line1.startsWith('I<KAZ') || line1.startsWith('ID');
-                const isTD3 = line1.startsWith('P<');
-
-                if (isTD1) {
-                    return parseTD1(line1, line2);
-                } else if (isTD3) {
-                    return parseTD3(line1, line2);
+        for (let i = 0; i < lines.length; i++) {
+            if (isTD1Line(lines[i])) {
+                sawCandidate = true;
+                if (lines[i + 1] && lines[i + 1].length === 30 && lines[i + 2] && lines[i + 2].length === 30) {
+                    const parsed = parseTD1(lines[i], lines[i + 1], lines[i + 2]);
+                    if (parsed) return parsed;
+                }
+            }
+            if (isTD3Line(lines[i]) || lines[i].startsWith('P<')) {
+                sawCandidate = true;
+                if (lines[i].length === 44 && lines[i + 1] && lines[i + 1].length === 44) {
+                    const parsed = parseTD3(lines[i], lines[i + 1]);
+                    if (parsed) return parsed;
                 }
             }
         }
+
+        if (sawCandidate) return null;
 
         const mrzMatch = text.match(/([A-Z]+)<<([A-Z]+(?:<[A-Z]+)*)/);
         if (mrzMatch) {
@@ -123,104 +122,156 @@ const PassportParser = (function() {
         return null;
     }
 
-    function parseTD1(line1, line2) {
-        try {
-            const nameMatch = line1.substring(5).match(/([A-Z]+)<<(.+)/);
-            const surname = nameMatch ? nameMatch[1].replace(/</g, '') : '';
-            const name = nameMatch ? nameMatch[2].replace(/<+/g, ' ').trim() : '';
-            
-            const number = line2.substring(0, 9).replace(/<+$/, '');
-            const birthDateRaw = line2.substring(13, 19);
-            const gender = line2.substring(20, 21) === 'M' ? '1' : '0';
-            const validDateRaw = line2.substring(21, 27);
+    function mrzCheckDigit(value) {
+        const weights = [7, 3, 1];
+        const sum = value.split('').reduce((total, char, index) => {
+            const digit = char === '<' ? 0 : (/\d/.test(char) ? parseInt(char) : char.charCodeAt(0) - 55);
+            return total + digit * weights[index % 3];
+        }, 0);
+        return String(sum % 10);
+    }
 
-            return {
-                surname,
-                name,
-                number: 'N' + number,
-                nationality: 'KAZ',
-                birthDate: formatMRZDate(birthDateRaw),
-                validDate: formatMRZDate(validDateRaw),
-                gender
-            };
-        } catch (e) {
+    function parseNames(value) {
+        const parts = value.split('<<');
+        return {
+            surname: (parts[0] || '').replace(/<+/g, ' ').trim(),
+            name: (parts[1] || '').replace(/<+/g, ' ').trim()
+        };
+    }
+
+    function parseSex(value) {
+        return value === 'M' ? '1' : value === 'F' ? '0' : '';
+    }
+
+    function parsePrintedNames(text) {
+        const lines = text.toUpperCase().split('\n').map(line => line.trim()).filter(Boolean);
+        const result = {};
+        for (const [field, label] of [['surname', /\bSURNAME\b|\bLAST NAME\b/], ['name', /\bGIVEN NAMES?\b|\bFIRST NAME\b/]]) {
+            const index = lines.findIndex(line => label.test(line));
+            if (index < 0) continue;
+            const values = [lines[index].split(label).pop().replace(/^[: /-]+/, '')];
+            for (const line of lines.slice(index + 1, index + 5)) {
+                if (/SURNAME|GIVEN NAMES?|NATIONALITY|DATE|SEX|AUTHORITY|PASSPORT/.test(line)) break;
+                values.push(line);
+            }
+            const names = values.filter(value => /^[A-Z]{2,}(?:[ '-][A-Z]{2,})*$/.test(value) && !value.split(' ').some(word => BLACKLIST_WORDS.includes(word)));
+            if (names.length) result[field] = names[names.length - 1];
+        }
+        return result;
+    }
+
+    function parseTD1(line1, line2, line3) {
+        if (mrzCheckDigit(line1.slice(5, 14)) !== line1[14] ||
+            mrzCheckDigit(line2.slice(0, 6)) !== line2[6] ||
+            mrzCheckDigit(line2.slice(8, 14)) !== line2[14] ||
+            mrzCheckDigit(line1.slice(5, 30) + line2.slice(0, 7) + line2.slice(8, 15) + line2.slice(18, 29)) !== line2[29]) {
             return null;
         }
+
+        const names = parseNames(line3);
+        const birthDate = formatMRZDate(line2.slice(0, 6), 'birth');
+        const validDate = formatMRZDate(line2.slice(8, 14), 'expiry');
+        const nationality = line2.slice(15, 18).replace(/</g, '');
+        const iin = nationality === 'KAZ' ? parseIIN(line1.slice(15, 30)) : '';
+        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+
+        return {
+            surname: names.surname,
+            name: names.name,
+            number: line1.slice(5, 14).replace(/<+$/, ''),
+            documentType: 'identity',
+            nationality: nationality === 'D' ? 'DEU' : nationality,
+            ...(validateIINFull(iin).valid ? { iin } : {}),
+            birthDate,
+            validDate,
+            gender: parseSex(line2[7])
+        };
     }
 
     function parseTD3(line1, line2) {
-        try {
-            const nameMatch = line1.substring(5).match(/([A-Z]+)<<(.+)/);
-            const surname = nameMatch ? nameMatch[1].replace(/</g, '') : '';
-            const name = nameMatch ? nameMatch[2].replace(/<+/g, ' ').trim() : '';
-            
-            const number = line2.substring(0, 9).replace(/<+$/, '');
-            const nationality = line2.substring(10, 13);
-            const birthDateRaw = line2.substring(13, 19);
-            const gender = line2.substring(20, 21) === 'M' ? '1' : '0';
-            const validDateRaw = line2.substring(21, 27);
-
-            return {
-                surname,
-                name,
-                number: 'N' + number,
-                nationality,
-                birthDate: formatMRZDate(birthDateRaw),
-                validDate: formatMRZDate(validDateRaw),
-                gender
-            };
-        } catch (e) {
+        if (mrzCheckDigit(line2.slice(0, 9)) !== line2[9] ||
+            mrzCheckDigit(line2.slice(13, 19)) !== line2[19] ||
+            mrzCheckDigit(line2.slice(21, 27)) !== line2[27] ||
+            (mrzCheckDigit(line2.slice(28, 42)) !== line2[42] && !(line2.slice(28, 42) === '<'.repeat(14) && line2[42] === '<')) ||
+            mrzCheckDigit(line2.slice(0, 10) + line2.slice(13, 20) + line2.slice(21, 43)) !== line2[43]) {
             return null;
         }
+
+        const names = parseNames(line1.slice(5));
+        const birthDate = formatMRZDate(line2.slice(13, 19), 'birth');
+        const validDate = formatMRZDate(line2.slice(21, 27), 'expiry');
+        const nationality = line2.slice(10, 13).replace(/</g, '');
+        const iin = nationality === 'KAZ' ? parseIIN(line2.slice(28, 42)) : '';
+        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+
+        return {
+            surname: names.surname,
+            name: names.name,
+            number: line2.slice(0, 9).replace(/<+$/, ''),
+            documentType: 'passport',
+            nationality: nationality === 'D' ? 'DEU' : nationality,
+            ...(validateIINFull(iin).valid ? { iin } : {}),
+            birthDate,
+            validDate,
+            gender: parseSex(line2[20])
+        };
     }
 
-    function formatMRZDate(mrzDate) {
-        if (!mrzDate || mrzDate.length !== 6) return '';
-        
-        const year = parseInt(mrzDate.substring(0, 2));
-        const month = mrzDate.substring(2, 4);
-        const day = mrzDate.substring(4, 6);
-        const fullYear = year > 50 ? 1900 + year : 2000 + year;
+    function formatMRZDate(mrzDate, kind) {
+        if (!/^\d{6}$/.test(mrzDate)) return '';
 
-        return `${day}.${month}.${fullYear}`;
+        const shortYear = parseInt(mrzDate.slice(0, 2));
+        const currentYear = new Date().getFullYear();
+        let fullYear = Math.floor(currentYear / 100) * 100 + shortYear;
+        if (kind === 'birth' && parseDate(mrzDate.slice(4, 6) + '.' + mrzDate.slice(2, 4) + '.' + fullYear) > new Date()) fullYear -= 100;
+        if (kind === 'expiry' && Math.abs(fullYear - 100 - currentYear) < Math.abs(fullYear - currentYear)) fullYear -= 100;
+        const formatted = mrzDate.slice(4, 6) + '.' + mrzDate.slice(2, 4) + '.' + fullYear;
+        return parseDate(formatted) ? formatted : '';
     }
 
-    function parseDates(text) {
-        const dateRegex = /\d{2}\.\d{2}\.\d{4}/g;
-        const dates = text.match(dateRegex) || [];
-        
-        if (dates.length >= 3) {
-            const sortedDates = dates.sort((a, b) => {
-                const getYear = (d) => parseInt(d.split('.')[2]);
-                return getYear(a) - getYear(b);
-            });
-            return {
-                birthDate: sortedDates[0],
-                issueDate: sortedDates[1],
-                validDate: sortedDates[2]
-            };
-        }
-
-        return { birthDate: '', issueDate: '', validDate: '' };
+    function parseDate(value) {
+        const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value || '');
+        if (!match) return null;
+        const day = parseInt(match[1]);
+        const month = parseInt(match[2]);
+        const year = parseInt(match[3]);
+        const date = new Date(0);
+        date.setHours(0, 0, 0, 0);
+        date.setFullYear(year, month - 1, day);
+        return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
     }
 
-    function parsePassportNumber(text) {
+    function parseDates(text, known) {
+        const dateRegex = /\b(\d{2})[ .\/-]+(\d{2})[ .\/-]+(\d{4})\b/g;
+        const dates = [...new Set(Array.from(text.matchAll(dateRegex), match => match.slice(1).join('.')).filter(parseDate))].sort((a, b) => parseDate(a) - parseDate(b));
+        const birthDate = known.birthDate || dates[0] || '';
+        const afterBirth = dates.filter(date => parseDate(date) > parseDate(birthDate));
+        const validDate = known.validDate || afterBirth[afterBirth.length - 1] || '';
+        const issueDates = afterBirth.filter(date => parseDate(date) < parseDate(validDate) && parseDate(date) <= new Date());
+        // ponytail: infer only one date between known DOB and expiry; ambiguous layouts need labeled-date parsing.
+        return { birthDate, validDate, issueDate: issueDates.length === 1 ? issueDates[0] : '' };
+    }
+
+    function parsePassportNumber(text, documentType) {
         const passportMatch = text.match(/N(\d{8,9})/);
-        return passportMatch ? 'N' + passportMatch[1] : '';
+        if (passportMatch) return 'N' + passportMatch[1];
+        const labeled = text.match(/(?:PASSPORT|DOCUMENT)\s*(?:NO\.?|NUMBER|#|№)\s*[:.-]?\s*([A-Z0-9]{6,16})\b/i);
+        if (labeled && /\d/.test(labeled[1])) return labeled[1].toUpperCase();
+        const identity = documentType === 'identity' && text.match(/^\s*(\d{9})\s*$/m);
+        return identity ? identity[1] : '';
+    }
+
+    function parseNationality(text) {
+        const labeled = text.match(/(?:NATIONALITY|COUNTRY CODE|CODE OF STATE)[ \t:/-]*(?:\r?\n[ \t]*)?([A-Z]{3})\b/i);
+        if (labeled) return labeled[1].toUpperCase();
+        if (/\bKAZ\b|KAZAKHSTAN|КАЗАХСТАН|ҚАЗАҚСТАН/i.test(text)) return 'KAZ';
+        if (/\bUZB\b|UZBEKISTAN|УЗБЕКИСТАН/i.test(text)) return 'UZB';
+        return '';
     }
 
     function parseIIN(text) {
-        const contextPatterns = [
-            /(?:ИИН|IIN|РНН|RNN|I\.I\.N\.?)[^\d]{0,10}(\d{12})\b/i,
-            /(\d{12})\b(?=[^\n]*?(?:ИИН|IIN|РНН|RNN))/i,
-            /\b(\d{12})\b/
-        ];
-
-        for (const pattern of contextPatterns) {
-            const match = text.match(pattern);
-            if (match) return match[1];
-        }
-        return '';
+        const candidates = text.match(/\b\d{12}\b/g) || [];
+        return candidates.find(iin => validateIINFull(iin).valid) || candidates[0] || '';
     }
 
     function parseGender(text) {
@@ -229,13 +280,62 @@ const PassportParser = (function() {
         return '';
     }
 
-    function parseAuthority() {
-        return 'MIA OF KAZAKHSTAN';
+    function parseAuthority(text) {
+        const match = text.match(/(?:MIA OF KAZAKHSTAN|MINISTRY OF INTERNAL AFFAIRS(?: OF KAZAKHSTAN)?)/i);
+        return match ? match[0].toUpperCase() : '';
+    }
+
+    function validateField(fieldName, rawValue, context = {}) {
+        const value = String(rawValue ?? '').trim();
+        const error = message => ({ level: 'error', message });
+        const required = context.required || (fieldName === 'iin' && /^(KAZ|KZ)$/i.test(context.nationality || ''));
+        if (!value) return required ? error('Required field') : null;
+        if (fieldName === 'surname' || fieldName === 'name') {
+            return value.length >= 2 && /^[A-Z]+(?:[ '-][A-Z]+)*$/.test(value) ? null : error('Use at least 2 uppercase Latin letters A-Z');
+        }
+        if (['birthDate', 'issueDate', 'validDate'].includes(fieldName)) {
+            const date = parseDate(value);
+            if (!date) return error('Invalid date (DD.MM.YYYY)');
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            if (fieldName === 'birthDate') return date > today ? error('Birth date cannot be in the future') : null;
+            if (fieldName === 'issueDate') {
+                if (date > today) return error('Issue date cannot be in the future');
+                if (parseDate(context.birthDate) && date < parseDate(context.birthDate)) return error('Issue date cannot be before birth date');
+                if (parseDate(context.validDate) && date > parseDate(context.validDate)) return error('Issue date cannot be after expiry date');
+                return null;
+            }
+            if (date < today) return error('Passport expired');
+            if (parseDate(context.issueDate) && date < parseDate(context.issueDate)) return error('Expiry date cannot be before issue date');
+            if ((date - today) / (1000 * 60 * 60 * 24 * 30) < 6) return { level: 'warning', message: 'Less than 6 months remaining' };
+            return null;
+        }
+        if (fieldName === 'number') return /^[A-Z0-9]{2,16}$/.test(value) ? null : error('Use 2-16 uppercase Latin letters or digits');
+        if (fieldName === 'iin') return validateIINFull(value).valid ? null : error('Invalid IIN');
+        if (fieldName === 'gender') return /^(0|1)$/.test(value) ? null : error('Choose gender');
+        if (fieldName === 'documentType') return /^(passport|identity)$/.test(value) ? null : error('Choose passport or identity card');
+        if (fieldName === 'nationality') return /^[A-Z]{2,3}$/.test(value) ? null : error('Use a 2-3 letter country code');
+        if (fieldName === 'email') return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? null : error('Invalid email');
+        if (fieldName === 'phone') return /^\+?\d{10,15}$/.test(value.replace(/[\s()-]/g, '')) ? null : error('Invalid phone');
+        return null;
+    }
+
+    function validatePassportData(data) {
+        const required = ['surname', 'name', 'number', 'birthDate', 'validDate', 'gender'];
+        const results = [...required, 'issueDate', 'iin', 'nationality', 'documentType', 'email', 'phone'].map(field => {
+            const result = validateField(field, data[field], { ...data, required: required.includes(field) });
+            return result && { ...result, message: field + ': ' + result.message };
+        }).filter(Boolean);
+        return { isValid: !results.some(result => result.level === 'error'), warnings: results.map(result => result.message) };
     }
 
     function parse(text) {
         const errors = [];
         const warnings = [];
+        const hasRecognizedMRZ = text.split('\n').some(function(line) {
+            const normalized = line.trim().toUpperCase();
+            return normalized.startsWith('P<') || isTD3Line(normalized) || isTD1Line(normalized);
+        });
 
         const data = {
             number: '',
@@ -245,30 +345,48 @@ const PassportParser = (function() {
             issueDate: '',
             validDate: '',
             iin: '',
-            authority: 'MIA OF KAZAKHSTAN',
+            authority: '',
             gender: '',
             pserie: '',
-            nationality: 'KAZ',
+            documentType: '',
+            nationality: parseNationality(text),
+            requiresReview: true,
             isValid: true,
             errors: [],
             warnings: []
         };
 
+        if (/УДОСТОВЕРЕНИЕ\s+ЛИЧНОСТИ|IDENTITY\s+CARD|ЖЕКЕ\s+КУӘЛІК/i.test(text)) data.documentType = 'identity';
+        else if (/PASSPORT|ПАСПОРТ|(?:^|\n)\s*P\s+[A-Z]{3}\b/i.test(text)) data.documentType = 'passport';
+
         const mrzData = parseMRZ(text);
+        if (hasRecognizedMRZ && !mrzData) {
+            errors.push('MRZ check digit validation failed');
+            data.isValid = false;
+        }
         if (mrzData) {
+            data.requiresReview = !mrzData.documentType;
             data.surname = mrzData.surname || data.surname;
             data.name = mrzData.name || data.name;
             data.number = mrzData.number || data.number;
-            data.nationality = mrzData.nationality || data.nationality;
+            data.documentType = mrzData.documentType || data.documentType;
+            if (mrzData.nationality && !/^[A-Z]{2,3}$/.test(mrzData.nationality)) {
+                data.nationality = data.nationality || mrzData.nationality;
+                data.requiresReview = true;
+                warnings.push('MRZ nationality requires manual verification');
+            } else data.nationality = mrzData.nationality || data.nationality;
             if (mrzData.birthDate) data.birthDate = mrzData.birthDate;
             if (mrzData.validDate) data.validDate = mrzData.validDate;
             if (mrzData.gender) data.gender = mrzData.gender;
         }
 
         if (!data.surname || !data.name) {
+            const printedNames = parsePrintedNames(text);
+            if (!data.surname && printedNames.surname) data.surname = printedNames.surname;
+            if (!data.name && printedNames.name) data.name = printedNames.name;
             const engWordRegex = /\b[A-Z]{3,}\b/g;
             const allWords = text.match(engWordRegex) || [];
-            const filteredWords = allWords.filter(w => !BLACKLIST_WORDS.includes(w) && w.length > 2);
+            const filteredWords = allWords.filter(w => !BLACKLIST_WORDS.includes(w) && w !== data.nationality && w.length > 2);
             
             if (!data.surname && filteredWords.length > 0) data.surname = filteredWords[0];
             if (!data.name && filteredWords.length > 1) data.name = filteredWords[1];
@@ -276,18 +394,27 @@ const PassportParser = (function() {
             if (!data.surname) warnings.push('Surname not found');
             if (!data.name) warnings.push('Given name not found');
         }
+        for (const field of ['surname', 'name']) {
+            if (data.requiresReview && BLACKLIST_WORDS.includes(data[field])) {
+                data[field] = '';
+                data.requiresReview = true;
+            }
+        }
+        if (data.requiresReview) warnings.push('Names require manual verification');
 
         if (!data.number) {
-            data.number = parsePassportNumber(text);
+            data.number = parsePassportNumber(text, data.documentType);
         }
         if (!data.number) {
             errors.push('Passport number not found');
             data.isValid = false;
         }
 
-        data.iin = parseIIN(text);
+        const mrzIIN = mrzData && mrzData.iin || '';
+        const printedText = text.split('\n').filter(line => !/^(?:[A-Z0-9<]{30}|[A-Z0-9<]{44})$/i.test(line.trim())).join('\n');
+        data.iin = mrzIIN || parseIIN(printedText);
         if (data.iin) {
-            if (!validateIIN(data.iin)) {
+            if (!validateIINFull(data.iin).valid) {
                 warnings.push('IIN checksum validation failed');
             }
             
@@ -300,7 +427,7 @@ const PassportParser = (function() {
             warnings.push('IIN not found');
         }
 
-        const textDates = parseDates(text);
+        const textDates = parseDates(text, data);
         if (!data.birthDate) data.birthDate = textDates.birthDate;
         if (!data.issueDate) data.issueDate = textDates.issueDate;
         if (!data.validDate) data.validDate = textDates.validDate;
@@ -309,12 +436,15 @@ const PassportParser = (function() {
             data.gender = parseGender(text);
         }
 
-        data.authority = parseAuthority();
+        data.authority = parseAuthority(text);
 
-        if (!data.birthDate) {
-            errors.push('Birth date not found');
-            data.isValid = false;
-        }
+        const validation = validatePassportData(data);
+        validation.warnings.forEach(function(warning) {
+            if (!warnings.includes(warning)) warnings.push(warning);
+        });
+        data.isValid = data.isValid && validation.isValid;
+        if (!data.birthDate) errors.push('Birth date not found');
+        if (!data.validDate) errors.push('Passport expiry date not found');
 
         data.errors = errors;
         data.warnings = warnings;
@@ -352,11 +482,10 @@ const PassportParser = (function() {
     function validatePassportExpiry(validDate, countryCode) {
         if (!validDate) return { valid: false, message: 'No expiry date' };
 
-        const parts = validDate.split('.');
-        if (parts.length !== 3) return { valid: false, message: 'Invalid date format' };
-
-        const expiryDate = new Date(parts[2], parts[1] - 1, parts[0]);
+        const expiryDate = parseDate(validDate);
+        if (!expiryDate) return { valid: false, message: 'Invalid date format' };
         const now = new Date();
+        now.setHours(0, 0, 0, 0);
         const monthsValid = (expiryDate - now) / (1000 * 60 * 60 * 24 * 30);
 
         if (monthsValid < 0) return { valid: false, message: 'PASSPORT EXPIRED' };
@@ -381,6 +510,9 @@ const PassportParser = (function() {
         validateIINFull,
         extractFromIIN,
         parseMRZ,
+        parseDate,
+        validateField,
+        validatePassportData,
         validatePassportExpiry,
         COUNTRY_RULES
     };
