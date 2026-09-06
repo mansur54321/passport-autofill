@@ -1,6 +1,8 @@
 const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
+const path = require('path');
+const SRC = path.join(__dirname, '..', 'src');
 const sample = 'PASSPORT\nP KAZ N87654321\nSMITH<<JANE\n900115499990\n15.01.1990\n14.05.2024\n13.05.2034\nF';
 function mrz(number) {
     const check = value => String([...value].reduce((sum,char,index)=>sum+(char==='<'?0:parseInt(char,36))*[7,3,1][index%3],0)%10);
@@ -42,7 +44,7 @@ function harness(pages, recognize = () => '') {
                 render({canvasContext}) { canvasContext.canvas.page = number; return {promise: Promise.resolve()}; }, cleanup() {} }; },
             async destroy() { calls.destroyed++; } }) };
     } };
-    for (const file of ['passport-parser.js', 'lib/document-reader.js']) vm.runInNewContext(fs.readFileSync(file, 'utf8'), context);
+    for (const file of ['passport-parser.js', 'lib/document-reader.js']) vm.runInNewContext(fs.readFileSync(path.join(SRC, file), 'utf8'), context);
     return { reader: context.DocumentReader, pdfjs, calls, context };
 }
 async function main() {

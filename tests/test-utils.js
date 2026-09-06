@@ -2,9 +2,10 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const SRC = path.join(__dirname, '..', 'src');
 
 const context = { self: {}, URL };
-vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'lib/utils.js'), 'utf8'), context);
+vm.runInNewContext(fs.readFileSync(path.join(SRC, 'lib/utils.js'), 'utf8'), context);
 const { parseDecimal, parsePrice } = context.self.Utils;
 
 for (const [input, expected] of [

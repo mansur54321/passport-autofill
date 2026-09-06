@@ -1,8 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const SRC = __dirname;
-const DIST = path.join(__dirname, 'dist');
+const SRC = path.join(__dirname, '..', 'src');
+const DIST = path.join(__dirname, '..', 'dist');
 
 const FILES = [
     'background.js', 'content.js', 'passport-parser.js', 'i18n.js',

@@ -1,10 +1,11 @@
-// Real DOM integration check. Run: node test-workflow.js (requires Chromium).
+// Real DOM integration check. Run: node tests/test-workflow.js (requires Chromium).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
+const SRC = path.join(__dirname, '..', 'src');
 
 function bootstrap() {
     window.messages = [];
@@ -208,7 +209,7 @@ const server = http.createServer((req, res) => {
     const file = ['lib/utils.js','lib/document-reader.js','i18n.js','passport-parser.js','content.js'].find(name => req.url === '/' + name);
     if (!file) { res.statusCode = 404; return res.end(); }
     res.setHeader('Content-Type', 'application/javascript');
-    res.end(fs.readFileSync(path.join(__dirname, file)));
+    res.end(fs.readFileSync(path.join(SRC, file)));
 });
 server.listen(0, '127.0.0.1', () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'passport-workflow-'));

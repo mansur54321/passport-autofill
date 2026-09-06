@@ -1,149 +1,133 @@
 # Passport AutoFill
 
-Browser extension for automatic passport data filling from PDF files and photos on travel B2B booking sites.
+Русский · [English](README.en.md)
 
-## Features
+Расширение для заполнения данных туристов из PDF, фотографий паспортов и удостоверений на B2B-сайтах туроператоров. Распознавание выполняется локально; перед заполнением можно исправить данные.
 
-### Core
-- **PDF Passport Parsing** — Shared reader examines every PDF page (up to 30), reports skipped pages and separates extracted document records
-- **Photo/Scan Support** — Local English/Russian OCR with rotation attempts; extracted values require review
-- **MRZ Support** — TD1/TD3 parsing with field and composite check-digit validation
-- **IIN Validation** — Kazakhstan IIN checksum validation with birth date & gender extraction
-- **Multi-site Support** — Supports configured SAMO-Tour operators; form layouts can vary
-- **Data Preview** — Edit extracted data before filling; OCR and extraction without a validated MRZ always require review, even with auto-fill enabled
-- **Auto-update** — Automatic updates from GitHub releases
+[Скачать 0.8.0](https://github.com/mansur54321/passport-autofill/releases/tag/v0.8.0) · [История изменений](CHANGELOG.md) · [Что проверено](docs/PRODUCTION_CHECK.md)
 
-### Operators
+## Интерфейс
 
-Configured integrations below are not a claim that every authenticated production workflow passed. See [production verification](PRODUCTION_CHECK.md) for evidence and remaining blockers.
+Настройки (RU) и предпросмотр (EN), снятые с настоящего интерфейса на локальной демо-странице. API браузера и результат распознавания подменены тестовыми данными; это не реальные паспорта и не авторизованный кабинет оператора. Нажмите на снимок, чтобы открыть оригинал.
 
-| Operator | Status | Notes |
-|----------|--------|-------|
-| Fstravel | Configured | Current agent portal: https://b2b.fstravel.com/; authenticated rate extraction still needs verification |
-| Kompastour | Configured | Uses "KAZ" series only for Kazakhstan nationality |
-| KazUnion | Configured | Standard SAMO form |
-| JoinUp | Configured | Popup booking |
-| AnexTour | Configured | Expand → Bron |
-| SelfieTravel | Configured | Standard SAMO form |
-| Pegast | 🔜 | Custom platform (planned) |
-| Sanat | 🔜 | Planned |
-| ABK Tourism | 🔜 | Planned |
-| Tez / Calipso | Unsupported | No verified platform-specific integration |
+<p>
+  <a href="docs/images/popup.png"><img src="docs/images/popup.png" width="280" alt="Настройки Passport AutoFill, локальные демо-данные"></a>
+  <a href="docs/images/preview.png"><img src="docs/images/preview.png" width="204" alt="Предпросмотр на тестовой форме: отсутствующий пол блокирует заполнение"></a>
+</p>
 
-### Auto-Login
-- **Multi-account support** — Store multiple credentials per operator
-- **Account selector** — Choose account when 2+ configured
-- **Session timeout re-login** — Auto re-login when session expires
-- **Captcha OCR attempt** — Legacy digit-recognition helper; authenticated login and captcha success are not verified
+## Возможности
 
-### Price & Currency
-- **Price Monitor** — Real-time price tracking with KZT conversion
-- **Price Comparison** — Compare prices across operators
-- **Operator-scoped Rates** — On an operator site, only that operator's page or source supplies conversion rates. Separate caches prevent another tab's quote from replacing the current operator's rate
-- **Verified values only** — No fixed fallback quotes or invented missing currencies. Source, effective date, retrieval time and errors are shown; unverified or stale rates do not drive conversion. National Bank rates require explicit selection outside an operator page
+- PDF и изображения: общий обработчик читает страницы отдельно, поддерживает локальный OCR `eng+rus` и попытки распознавания после поворота.
+- Паспорт и удостоверение: тип документа выбирается по содержимому, а не по позиции в списке. «Иные документы» не используются как запасной вариант.
+- MRZ TD1/TD3, контрольные цифры, проверка ИИН, дат и формата полей. Ошибки ручного ввода подсвечиваются.
+- Редактируемый предпросмотр: OCR и ненадёжное извлечение всегда требуют подтверждения, даже при включённом автозаполнении.
+- Групповое заполнение: несколько документов последовательно сопоставляются туристам. Отмена останавливает оставшихся, но не отменяет уже выполненное заполнение.
+- Шаблоны сохраняют тип документа, гражданство, дату и орган выдачи. Новая загрузка очищает предыдущие персональные поля; несколько документов нельзя незаметно сохранить как один шаблон.
+- Курсы и пересчёт цены привязаны к текущему оператору: на Kompastour используется курс Kompastour, а не другого сайта или НБК. Кеши операторов раздельные; неподтверждённые и устаревшие значения не участвуют в конвертации.
+- Дополнительно: проверка срока паспорта, возраста и ИИН, транслитерация, история, несколько учётных записей операторов, русский и английский интерфейс.
 
-### Tools
-- **IIN Validator** — Validate Kazakhstan IIN, extract birth date & gender
-- **Passport Validity** — Check expiry against destination country requirements (24 countries)
-- **Age Calculator** — Calculate age and category (Adult/Child/Infant)
-- **Transliteration** — Cyrillic to Latin
-- **History** — Fill history with export to CSV
-- **Templates** — Save validated tourist data, including document type, nationality, issue date and issuing authority; new uploads clear previous personal fields. Multi-document files are rejected for a single template; Tools displays every extracted record
+## Операторы
 
-### UX
-- **Bilingual** — Russian / English
-- **Seasonal theme** — Colors change by season
-- **New York Coffee aesthetic** — DM Serif Display, Newsreader, JetBrains Mono
-- **Dark mode** — Automatic system dark mode
-- **Passport expiry warning** — Yellow/red highlight on tourist form
-- **Group fill** — Multiple PDFs/photos → multiple tourists with preview
-- **SAMO popup removal** — Auto-close ad popups
+«Настроено» означает наличие интеграции, а не успешное прохождение всех сценариев бронирования в production.
 
-## Installation
+| Оператор | Состояние | Примечание |
+|---|---|---|
+| [FUN&SUN](https://b2b.fstravel.com/) | Настроено | Текущий агентский портал `.com`; анонимный доступ ограничен HTTP 403 |
+| Kompastour | Настроено | SAMO-форма; серия `KAZ` только для гражданства Казахстана |
+| KazUnion | Настроено | SAMO-форма |
+| JoinUp | Настроено | Форма во всплывающем окне; поддержано поле `MOBILE` |
+| AnexTour | Настроено | Форма Expand / Bron |
+| SelfieTravel | Настроено | SAMO-форма |
+| Pegast, Sanat, ABK Tourism | Не подтверждено | Не заявляются как проверенные интеграции |
+| Tez, Calipso | Не поддерживаются | Нет проверенной интеграции платформы |
 
-### Chrome / Edge
-1. Download latest release `.zip`
-2. Open `chrome://extensions/`
-3. Enable "Developer mode"
-4. Click "Load unpacked" and select the folder
+Анонимное получение собственных курсов проверено у пяти операторов. Авторизованное заполнение на всех сайтах и настоящий OCR внутри расширения остаются отдельными проверками — подробности в [отчёте](docs/PRODUCTION_CHECK.md).
+
+## Установка
+
+### Chrome / Edge / Chromium
+
+1. Скачайте [Chrome-архив 0.8.0](https://github.com/mansur54321/passport-autofill/releases/download/v0.8.0/passport-autofill-chrome-0.8.0.zip) и распакуйте его.
+2. Откройте `chrome://extensions/` или `edge://extensions/` и включите режим разработчика.
+3. Нажмите «Загрузить распакованное расширение» и выберите папку Chrome-сборки с `manifest.json`.
+
+Используйте готовый Chrome-архив или `dist/chrome/` после сборки. Исходную папку `src/` нельзя загружать в Chrome без сборки: её manifest использует Firefox background scripts.
 
 ### Firefox
-1. Download `firefox` build
-2. Open `about:debugging`
-3. Click "This Firefox" → "Load Temporary Add-on"
-4. Select `manifest.json`
 
-### Build from source
+1. Скачайте [Firefox-архив 0.8.0](https://github.com/mansur54321/passport-autofill/releases/download/v0.8.0/passport-autofill-firefox-0.8.0.zip) и распакуйте его.
+2. Откройте `about:debugging#/runtime/this-firefox`.
+3. Нажмите «Загрузить временное дополнение» и выберите `manifest.json` Firefox-сборки.
+
+Архив не подписан Mozilla: временная установка действует до перезапуска Firefox. Постоянная установка в обычный Firefox требует подписи. Подробности — [сборка и установка](docs/BUILD.md).
+
+## Использование
+
+1. Откройте настройки расширения и при необходимости укажите стандартные email и телефон. Сохранение логина оператора необязательно.
+2. Откройте форму бронирования настроенного оператора.
+3. Перетащите PDF или фотографию в зону загрузки туриста; `Ctrl+Shift+P` открывает выбор файла.
+4. Сверьте каждое распознанное поле с оригиналом, исправьте ошибки и подтвердите заполнение.
+5. Проверьте итоговые поля на сайте перед расчётом и бронированием.
+
+На странице оператора выбор источника курса закреплён за ним. Если курс отсутствует, расширение показывает ошибку, а не подставляет чужой. Вне страницы оператора источник можно выбрать явно; НБК не является автоматической заменой курса бронирования.
+
+## Ограничения и приватность
+
+- Файл: до **25 МБ**, PDF: **1–30 страниц**, изображение/рабочий холст: до **25 мегапикселей**. Большие PDF нужно разделить.
+- Плохие сканы, повёрнутые страницы и повреждённая MRZ могут требовать ручного ввода. Валидный формат имени не доказывает точность OCR.
+- Гражданство сопоставляется по кодам и названиям стран, без универсальных числовых ID операторов. Отсутствующее или недоступное гражданство останавливает заполнение.
+- Документы не отправляются внешнему OCR-сервису: движок и языковые данные включены в расширение. Сеть используется отдельно для сайтов операторов, курсов и проверки релизов.
+- Пароли и сохранённые шаблоны хранятся в локальном профиле браузера **без дополнительного шифрования приложением**. Используйте отдельный защищённый профиль; не публикуйте экспорт с персональными данными.
+- Демо-скриншоты используют тестовые данные. Реальные документы, пароли и диагностический корпус не входят в репозиторий и архивы релиза.
+- Автологин и вспомогательное распознавание CAPTCHA не гарантируют успешную авторизацию. Расширение не заменяет итоговую проверку бронирования человеком.
+
+## Разработка
+
+Нужны актуальная LTS-версия Node.js и Git. Для DOM-тестов нужен Chromium; для готового расширения Node.js не требуется. Зависимости для сборки отдельно устанавливать не нужно.
+
+Из корня репозитория:
+
 ```bash
-git clone https://github.com/mansur54321/passport-autofill
+git clone https://github.com/mansur54321/passport-autofill.git
 cd passport-autofill
-node build.js          # builds both chrome and firefox
-node build.js chrome    # chrome only
-node build.js firefox  # firefox only
+node scripts/build.js          # Chrome и Firefox
+node scripts/build.js chrome   # только dist/chrome/
+node scripts/build.js firefox  # только dist/firefox/
 ```
 
-## Usage
+### Структура
 
-1. Click extension icon → Settings → enter default email & phone
-2. Add operator credentials (Settings → Auto-login)
-3. Open booking form on supported site
-4. Drag & drop passport PDF or photo to the drop zone
-5. Review/edit extracted data and click "Fill Form"
-
-**Keyboard shortcut:** `Ctrl+Shift+P` — open file dialog
-
-## File Structure
-```
-├── manifest.json          Extension manifest (MV3)
-├── build.js               Build script (Chrome + Firefox)
-├── test.js                Node self-tests and regression-suite runner
-├── test-workflow.js       Chromium real-DOM workflow checks
-├── background.js          Service worker (auto-update, rates, injection)
-├── content.js             Main content script (fill, OCR, compare, login)
-├── popup.html/js          Settings popup (5 tabs)
-├── i18n.js                RU/EN translations
-├── passport-parser.js     MRZ/IIN parser, country rules
-├── style.css              Content script styles
-├── icons/                Extension icons
-└── lib/
-    ├── pdf.min.js         PDF.js library
-    ├── pdf.worker.min.js  PDF.js worker
-    ├── tesseract.min.js  OCR engine
-    ├── document-reader.js Shared multi-page PDF/image reader
-    └── utils.js           Utility functions
+```text
+src/                       исходники расширения
+  manifest.json            исходный MV3 manifest
+  background.js            фоновые задачи и курсы
+  content.js               интеграция с формами
+  popup.html, popup.js      окно расширения
+  passport-parser.js        парсер и валидаторы
+  lib/                     PDF.js, OCR, общий reader и утилиты
+  icons/                   иконки
+scripts/build.js           сборка браузерных вариантов
+tests/run.js               основной запуск проверок
+tests/test-*.js             отдельные регрессионные проверки
+docs/                      сборка, отчёт проверки, скриншоты
+dist/                      результат сборки; не хранится в Git
+README.md, README.en.md     документация RU / EN
+CHANGELOG.md               история релизов
 ```
 
-## Self-Tests
+### Проверки
 
 ```bash
-node test.js           # all Node suites, syntax checks and Chrome/Firefox builds
-node test-workflow.js  # real-DOM workflows; requires Chromium
-node test-page-rates.js # live DOM price/rate refresh; requires Chromium
-node test-document-reader.js # shared reader with mocked PDF/OCR boundaries
+node tests/run.js
+node tests/test-workflow.js
+node tests/test-page-rates.js
+node tests/test-document-reader.js
 ```
 
-`node test.js` runs Node regression suites, plus syntax, manifest, file, i18n, CSP and build checks. Build checks regenerate the ignored `dist/` directory.
+Основной запуск проверяет Node-сценарии и создаёт браузерные сборки. Workflow и page-rates используют настоящий DOM Chromium, но подменяют внешние API/PDF/OCR на границах теста. Это не проверка реальных кабинетов или качества браузерного OCR. Если исполняемый файл называется не `chromium`, задайте `PASSPORT_CHROMIUM`.
 
-`node test-workflow.js` runs the actual parser and content script in headless Chromium against a local booking-form fixture. It covers document selection, nationality, JoinUp's `MOBILE` field, preview/OCR gating, grouped scans, price updates and currency conversion. Browser-extension APIs, PDF extraction and OCR output are mocked at their boundaries: this does not verify live operator sessions, recognition quality or native Firefox behavior. Set `PASSPORT_CHROMIUM` if the Chromium executable is not named `chromium`.
+Подробнее: [инструкция сборки](docs/BUILD.md), [результаты и ограничения проверок](docs/PRODUCTION_CHECK.md), [история изменений](CHANGELOG.md).
 
-`node test-page-rates.js` checks decimal/negative page rates, source switches, existing text-node changes and that price widgets settle without a mutation loop. Grouped OCR or uncertain extraction opens a full editable preview for each tourist; cancelling stops the remaining group, without reverting tourists already filled.
+## Лицензия
 
-## Technical Details
-
-### SAMO-Tour Platform
-All supported operators use SAMO-Tour (САМО-Софт). Common patterns:
-- `div.tourist[data-peopleinc]` — tourist blocks
-- `frm[People][N][FIELD]` — form field names
-- `.CLAIMPRICE` — price display
-- `.bron.price_button` — booking button
-- `#samo_popup` — ad popup (auto-removed)
-- `#captchaForm` — captcha (legacy OCR helper; success not guaranteed)
-
-### Auto-Detection
-
-- **Nationality** — Matches the document's ISO country code to option codes or localized country names; numeric operator IDs are not universal country codes. Missing or unavailable nationality blocks filling. Older saved templates without a nationality field retain the legacy `KAZ` default; new/explicitly blank fields do not.
-- **Document type** — Matches passport versus identity card to the document type, not option order. Never falls back to "Other documents" or the first option; an unavailable requested type stops filling.
-- **Human type** — Auto MR/MRS/CHD/INF based on birth date
-
-## License
-MIT License
+MIT.

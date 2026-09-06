@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const ROOT = path.join(__dirname, '..');
+const SRC = path.join(ROOT, 'src');
 
 let passed = 0;
 let failed = 0;
@@ -15,17 +17,17 @@ function assertEqual(actual, expected, message) {
 }
 
 // Load modules
-const parserCode = fs.readFileSync(path.join(__dirname, 'passport-parser.js'), 'utf8');
+const parserCode = fs.readFileSync(path.join(SRC, 'passport-parser.js'), 'utf8');
 const PassportParser = new Function('self', parserCode + '\nreturn self.PassportParser || PassportParser;')(globalThis);
 
-const i18nCode = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+const i18nCode = fs.readFileSync(path.join(SRC, 'i18n.js'), 'utf8');
 const I18N = new Function(i18nCode + '\nreturn I18N;')();
 
 // Syntax check all JS files
 console.log('\n=== Syntax Check ===');
-['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'lib/document-reader.js', 'lib/utils.js', 'build.js'].forEach(function(file) {
+['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'lib/document-reader.js', 'lib/utils.js', '../scripts/build.js'].forEach(function(file) {
     try {
-        new Function(fs.readFileSync(path.join(__dirname, file), 'utf8'));
+        new Function(fs.readFileSync(path.join(SRC, file), 'utf8'));
         passed++;
         console.log('  PASS: ' + file + ' syntax valid');
     } catch(e) {
@@ -37,7 +39,7 @@ console.log('\n=== Syntax Check ===');
 // manifest.json valid
 console.log('\n=== Manifest ===');
 try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
     assert(!!manifest, 'manifest.json parses');
     assertEqual(manifest.manifest_version, 3, 'manifest_version is 3');
     assertEqual(manifest.version, '0.8.0', 'version is 0.8.0');
@@ -62,11 +64,11 @@ try {
 
 // File existence
 console.log('\n=== File Existence ===');
-['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'style.css', 'popup.html', 'build.js',
+['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'style.css', 'popup.html', '../scripts/build.js',
  'lib/pdf.min.js', 'lib/pdf.worker.min.js', 'lib/utils.js',
  'lib/document-reader.js', 'lib/tesseract/worker.min.js', 'lib/tesseract/tesseract-core.wasm.js', 'lib/tesseract/lang/eng.traineddata.gz', 'lib/tesseract/lang/rus.traineddata.gz',
  'icons/icon.png', 'icons/icon16.png', 'icons/icon48.png'].forEach(function(file) {
-    assert(fs.existsSync(path.join(__dirname, file)), file + ' exists');
+    assert(fs.existsSync(path.join(SRC, file)), file + ' exists');
 });
 
 // IIN validation
@@ -173,7 +175,7 @@ assertEqual(missingKeys.length, 0, 'all RU keys exist in EN' + (missingKeys.leng
 
 // popup.html references
 console.log('\n=== popup.html ===');
-const popupHtml = fs.readFileSync(path.join(__dirname, 'popup.html'), 'utf8');
+const popupHtml = fs.readFileSync(path.join(SRC, 'popup.html'), 'utf8');
 assert(popupHtml.includes('lib/pdf.min.js'), 'popup.html references lib/pdf.min.js');
 assert(popupHtml.includes('i18n.js'), 'popup.html references i18n.js');
 assert(popupHtml.includes('passport-parser.js'), 'popup.html references passport-parser.js');
@@ -185,7 +187,7 @@ assert(!popupHtml.includes('id="importFile"'), 'popup.html does not rely on hidd
 console.log('\n=== File Paths ===');
 const allJs = ['content.js', 'popup.js', 'background.js'];
 allJs.forEach(function(file) {
-    const code = fs.readFileSync(path.join(__dirname, file), 'utf8');
+    const code = fs.readFileSync(path.join(SRC, file), 'utf8');
     // Should not reference old paths (without lib/ or icons/)
     const oldPdfRef = code.match(/['"]pdf\.min\.js['"]/);
     const oldWorkerRef = code.match(/['"]pdf\.worker\.min\.js['"]/);
@@ -198,7 +200,7 @@ allJs.forEach(function(file) {
 // Check no file.arrayBuffer() calls (Firefox incompatible)
 console.log('\n=== Firefox Compatibility ===');
 ['content.js', 'popup.js'].forEach(function(file) {
-    const code = fs.readFileSync(path.join(__dirname, file), 'utf8');
+    const code = fs.readFileSync(path.join(SRC, file), 'utf8');
     const hasArrayBuffer = code.includes('.arrayBuffer()') && !code.includes('readFileAsArrayBuffer');
     // Allow .arrayBuffer() only in helper function definitions
     const rawCalls = code.match(/file\.arrayBuffer\(\)/g) || [];
@@ -212,28 +214,28 @@ console.log('\n=== Firefox Compatibility ===');
     });
 });
 
-const contentCode = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8');
+const contentCode = fs.readFileSync(path.join(SRC, 'content.js'), 'utf8');
 assert(!contentCode.includes('Array.from(new Uint8Array(reader.result))'), 'content.js does not copy PDF bytes into huge arrays');
 assert(contentCode.includes('Array.isArray(response.records)'), 'content.js accepts page-separated background parse responses');
 assert(!contentCode.includes('pdf.cleanup().then(() => pdf.destroy())'), 'content.js has no unconditional pdf.cleanup() call');
 // Single/multi-file and Firefox OCR routing are exercised by test-workflow.js.
 assert(!contentCode.includes('document.addEventListener(eventName'), 'content.js does not block page-wide drag and drop');
 
-const popupCode = fs.readFileSync(path.join(__dirname, 'popup.js'), 'utf8');
+const popupCode = fs.readFileSync(path.join(SRC, 'popup.js'), 'utf8');
 assert(!popupCode.includes("file && file.type === 'application/pdf' || file.type.startsWith('image/')"), 'popup.js file type checks are parenthesized');
 assert(popupCode.includes('DocumentReader.read(file'), 'popup uses shared document extraction');
 assert(popupCode.includes("input.addEventListener('change', handleImportFile, { once: true })"), 'popup.js creates a fresh import file input');
 assert(popupCode.includes('chrome.storage.local.set(data'), 'popup.js imports settings directly into local storage');
 assert(!popupCode.includes("action: 'importSettings', settings"), 'popup.js import does not depend on background round-trip');
 
-const backgroundCode = fs.readFileSync(path.join(__dirname, 'background.js'), 'utf8');
+const backgroundCode = fs.readFileSync(path.join(SRC, 'background.js'), 'utf8');
 assert(backgroundCode.includes("message.action === 'parseDocument'"), 'background uses shared page-separated document extraction');
 
 // Check tesseract.min.js exists locally
-assert(fs.existsSync(path.join(__dirname, 'lib/tesseract.min.js')), 'lib/tesseract.min.js exists');
+assert(fs.existsSync(path.join(SRC, 'lib/tesseract.min.js')), 'lib/tesseract.min.js exists');
 
 // Check tesseract in manifest content_scripts
-const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
+const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
 assert(manifest.content_scripts[0].js.includes('lib/document-reader.js'), 'shared document reader injected into forms');
 assert(manifest.content_scripts[0].js.includes('lib/tesseract.min.js'), 'tesseract in content_scripts');
 assert(manifest.web_accessible_resources[0].resources.includes('lib/tesseract.min.js'), 'tesseract in web_accessible_resources');
@@ -242,9 +244,9 @@ assert(!JSON.stringify(manifest).includes('cdn.jsdelivr.net'), 'manifest has no 
 
 console.log('\n=== Build Manifests ===');
 try {
-    require('child_process').execFileSync(process.execPath, [path.join(__dirname, 'build.js')], { cwd: __dirname, stdio: 'pipe' });
-    const chromeManifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist/chrome/manifest.json'), 'utf8'));
-    const firefoxManifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist/firefox/manifest.json'), 'utf8'));
+    require('child_process').execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.js')], { cwd: ROOT, stdio: 'pipe' });
+    const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/chrome/manifest.json'), 'utf8'));
+    const firefoxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/firefox/manifest.json'), 'utf8'));
     assert(!!chromeManifest.background.service_worker, 'Chrome build uses background.service_worker');
     assert(!chromeManifest.background.scripts, 'Chrome build has no background.scripts');
     assert(!!firefoxManifest.background.scripts, 'Firefox build uses background.scripts');
@@ -257,7 +259,7 @@ try {
 console.log('\n=== Behavioral Regression Suites ===');
 for (const suite of ['test-parser.js', 'test-document-reader.js', 'test-content.js', 'test-popup.js', 'test-background.js', 'test-utils.js']) {
     try {
-        require('child_process').execFileSync(process.execPath, [path.join(__dirname, suite)], { cwd: __dirname, stdio: 'pipe' });
+        require('child_process').execFileSync(process.execPath, [path.join(__dirname, suite)], { cwd: ROOT, stdio: 'pipe' });
         assert(true, suite);
     } catch (error) {
         assert(false, suite);

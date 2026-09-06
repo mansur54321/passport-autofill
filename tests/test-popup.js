@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const SRC = path.join(__dirname, '..', 'src');
 
 let passed = 0;
 let failed = 0;
@@ -13,9 +14,9 @@ function equal(actual, expected, message) {
     assert(JSON.stringify(actual) === JSON.stringify(expected), message + ' (got ' + JSON.stringify(actual) + ')');
 }
 
-const popupCode = fs.readFileSync(path.join(__dirname, 'popup.js'), 'utf8');
-const i18nCode = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
-const sharedUtils = new Function('self', fs.readFileSync(path.join(__dirname, 'lib/utils.js'), 'utf8') + '\nreturn self.Utils;')({});
+const popupCode = fs.readFileSync(path.join(SRC, 'popup.js'), 'utf8');
+const i18nCode = fs.readFileSync(path.join(SRC, 'i18n.js'), 'utf8');
+const sharedUtils = new Function('self', fs.readFileSync(path.join(SRC, 'lib/utils.js'), 'utf8') + '\nreturn self.Utils;')({});
 const popupSelf = {};
 const documentStub = { addEventListener() {} };
 new Function('self', 'document', 'window', 'chrome', 'PassportParser', 'navigator', popupCode)(
@@ -58,7 +59,7 @@ console.log('\n=== OCR and CSP ===');
 assert(!/onclick\s*=/.test(popupCode), 'generated markup contains no inline onclick');
 assert(popupCode.includes('file.size > 1024 * 1024'), 'settings import is size-limited');
 assert(popupCode.includes("chrome.permissions.request({ origins: [res.origin] }"), 'custom domain requests host permission');
-const popupHtml = fs.readFileSync(path.join(__dirname, 'popup.html'), 'utf8');
+const popupHtml = fs.readFileSync(path.join(SRC, 'popup.html'), 'utf8');
 assert(popupHtml.includes('src="lib/document-reader.js"') && popupHtml.includes('src="lib/tesseract.min.js"'), 'popup loads shared reader and local OCR runtime');
 
 console.log('\n=== Language whitelist ===');
@@ -71,7 +72,7 @@ equal(i18nSelf.t('settings'), 'Настройки', 'translation uses whiteliste
 
 // Run actual popup initialization and registered handlers; no source extraction or mocked parser validation.
 async function testTemplateHandlers() {
-    const parserCode = fs.readFileSync(path.join(__dirname, 'passport-parser.js'), 'utf8');
+    const parserCode = fs.readFileSync(path.join(SRC, 'passport-parser.js'), 'utf8');
     const parser = new Function('self', parserCode + '\nreturn self.PassportParser;')({});
     const elements = new Map();
     const getElement = id => {

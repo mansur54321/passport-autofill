@@ -1,6 +1,8 @@
 const fs = require('fs');
 const vm = require('vm');
-const PassportParser = new Function('self', fs.readFileSync('passport-parser.js', 'utf8') + '\nreturn self.PassportParser;')({});
+const path = require('path');
+const SRC = path.join(__dirname, '..', 'src');
+const PassportParser = new Function('self', fs.readFileSync(path.join(SRC, 'passport-parser.js'), 'utf8') + '\nreturn self.PassportParser;')({});
 
 let passed = 0;
 function assert(condition, message) {
@@ -49,7 +51,7 @@ const context = {
 };
 context.self = context;
 context.globalThis = context;
-vm.runInNewContext(fs.readFileSync('content.js', 'utf8'), context);
+vm.runInNewContext(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8'), context);
 
 const api = context.window.PassportAutoFill;
 assert(api && typeof api.selectIdentityDocumentOption === 'function', 'document selector is exposed for behavior tests');
@@ -113,9 +115,9 @@ context.Utils.sleep = function() {
     context.Utils.sleep = function() { return Promise.resolve(); };
     assert(await api.fillIdentityDocumentWithRetry('1', null, 'passport', 1), 'single real passport option is selectable');
 
-    assert(!fs.readFileSync('content.js', 'utf8').includes("document.addEventListener(eventName"), 'extension does not block every page drop');
-    assert(fs.readFileSync('content.js', 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
-    assert(fs.readFileSync('content.js', 'utf8').includes('parsedData.isValid && !parsedData.ocrUsed'), 'OCR results always require preview');
+    assert(!fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes("document.addEventListener(eventName"), 'extension does not block every page drop');
+    assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
+    assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('parsedData.isValid && !parsedData.ocrUsed'), 'OCR results always require preview');
     assert(typeof api.validateTouristField === 'function', 'manual tourist field validator is public for behavior tests');
     assert(api.validateTouristField('LASTNAME_LNAME', 'ИВАНОВ', {}), 'manual Latin surname rejects Cyrillic');
     assert(!api.validateTouristField('LASTNAME_LNAME', 'IVANOV', {}), 'manual Latin surname accepts Latin letters');

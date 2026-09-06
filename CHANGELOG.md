@@ -28,4 +28,4 @@
 - The Firefox archive is unsigned; temporary installation is supported. Permanent installation requires Mozilla signing.
 - Credentials and saved templates use local browser-profile storage without additional application-level encryption. Private document samples, credentials and local graph/debug artifacts are excluded from release archives.
 
-See `PRODUCTION_CHECK.md` for the detailed verification record.
+See [the production verification record](docs/PRODUCTION_CHECK.md) for details.

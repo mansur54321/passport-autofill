@@ -3,6 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { execFileSync } = require('child_process');
+const ROOT = path.join(__dirname, '..');
+const SRC = path.join(ROOT, 'src');
 
 function event() {
     const listeners = [];
@@ -70,7 +72,7 @@ function loadBackground(initialStorage = {}, fetchImpl = () => Promise.reject(ne
     if (options.firefox) context.browser = chrome;
     context.self = context;
     vm.createContext(context);
-    context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), context, { filename: file }));
+    context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(SRC, file), 'utf8'), context, { filename: file }));
     context.importScripts('background.js');
 
     function message(payload, sender = {}) {
@@ -355,10 +357,10 @@ async function run() {
     assert.strictEqual(response.error, 'Storage unavailable');
     assert.strictEqual(app.storage.operatorRates, undefined);
 
-    if (!process.env.PASSPORT_SKIP_BUILD_TESTS) execFileSync(process.execPath, ['build.js'], { cwd: __dirname });
-    const source = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json')));
-    const chromeManifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist/chrome/manifest.json')));
-    const firefoxManifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist/firefox/manifest.json')));
+    if (!process.env.PASSPORT_SKIP_BUILD_TESTS) execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.js')], { cwd: ROOT });
+    const source = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json')));
+    const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/chrome/manifest.json')));
+    const firefoxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/firefox/manifest.json')));
     for (const manifest of [source, chromeManifest, firefoxManifest]) {
         assert(!manifest.permissions.includes('tabs'));
         assert(manifest.permissions.includes('webNavigation'));
@@ -368,9 +370,9 @@ async function run() {
     assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['*://*/*']);
     assert.deepStrictEqual(firefoxManifest.optional_permissions, ['*://*/*']);
     for (const build of ['chrome', 'firefox']) {
-        assert(fs.existsSync(path.join(__dirname, 'dist', build, 'lib/tesseract/worker.min.js')));
-        assert(fs.existsSync(path.join(__dirname, 'dist', build, 'lib/tesseract/tesseract-core.wasm.js')));
-        assert(fs.existsSync(path.join(__dirname, 'dist', build, 'lib/tesseract/lang/eng.traineddata.gz')));
+        assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/worker.min.js')));
+        assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/tesseract-core.wasm.js')));
+        assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/lang/eng.traineddata.gz')));
     }
     console.log('background tests passed');
 }

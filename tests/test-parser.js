@@ -1,8 +1,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const SRC = path.join(__dirname, '..', 'src');
 
-const code = fs.readFileSync(path.join(__dirname, 'passport-parser.js'), 'utf8');
+const code = fs.readFileSync(path.join(SRC, 'passport-parser.js'), 'utf8');
 const PassportParser = new Function('self', code + '\nreturn self.PassportParser;')({});
 
 function test(name, run) {

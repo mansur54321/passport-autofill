@@ -1,10 +1,11 @@
-// Real DOM rate/price regression check. Run: node test-page-rates.js (requires Chromium).
+// Real DOM rate/price regression check. Run: node tests/test-page-rates.js (requires Chromium).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
+const SRC = path.join(__dirname, '..', 'src');
 
 function bootstrap() {
     window.storage = { currencyRates: { USD: 700, source: 'joinup', sourceUrl: 'https://online.joinup.kz/search_tour', fetchedAt: Date.now(), stale: false },
@@ -107,7 +108,7 @@ const server = http.createServer((req, res) => {
     const file = files.find(name => req.url === '/' + name);
     if (!file) { res.statusCode = 404; return res.end(); }
     res.setHeader('Content-Type', 'application/javascript');
-    res.end(fs.readFileSync(path.join(__dirname, file)));
+    res.end(fs.readFileSync(path.join(SRC, file)));
 });
 server.listen(0, '127.0.0.1', () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'passport-rates-'));

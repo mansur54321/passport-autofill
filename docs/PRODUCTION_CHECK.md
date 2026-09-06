@@ -1,5 +1,7 @@
 # Production verification — 5 September 2026
 
+[Русский README](../README.md) · [English README](../README.en.md) · [Build guide](BUILD.md)
+
 This is a verification record, not an all-platform production certification. No passport fields, credentials or private file identifiers are included.
 
 ## Public operator rates
@@ -35,11 +37,13 @@ The corpus run used the shared JavaScript reader/parser with Poppler and a nativ
 
 ## Automated checks and their limits
 
-The latest combined `node test.js` run passed 128 checks, including the regression suites and Chrome/Firefox build generation. The popup suite passed 113 checks. Chromium fixture runs passed 33 workflow checks and 14 page-rate checks; shared-reader behavior tests passed as well. These are results of the recorded integration run, not a guarantee about later edits.
+After the repository layout cleanup, `node tests/run.js` passed 128 checks, including the regression suites and Chrome/Firefox build generation. The popup suite passed 113 checks. Chromium fixture runs passed 34 workflow checks and 14 page-rate checks; shared-reader behavior tests passed as well. These are recorded test results, not a guarantee about later edits. Run the commands from the repository root.
 
-`node test-workflow.js` and `node test-page-rates.js` exercise real Chromium DOM fixtures; `node test-document-reader.js` exercises the shared reader with mocked PDF/OCR boundaries.
+`node tests/test-workflow.js` and `node tests/test-page-rates.js` exercise real Chromium DOM fixtures; `node tests/test-document-reader.js` exercises the shared reader with mocked PDF/OCR boundaries.
 
 These tests cover parsing, validation, previews, group confirmation/cancellation, popup callbacks, injection logic and operator-scoped conversion. Fixtures and mocks do not prove live login, live field layouts, OCR quality, native Firefox behavior or browser-extension permissions on every operator.
+
+README screenshots show the real popup and editable-preview markup/styles in isolated local Chromium, with mocked browser APIs and recognition output. They use synthetic data and are not evidence of an authenticated session or actual OCR accuracy.
 
 ## Remaining production verification
 
