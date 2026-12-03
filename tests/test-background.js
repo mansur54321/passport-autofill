@@ -70,6 +70,7 @@ function loadBackground(initialStorage = {}, fetchImpl = () => Promise.reject(ne
     chrome.webNavigation = { onCompleted: events.navigationCompleted, onHistoryStateUpdated: events.historyUpdated };
     const context = { chrome, fetch: fetchImpl, console: { log() {}, error() {} }, setTimeout, clearTimeout, URL, Uint8Array, Date, AbortController };
     if (options.firefox) context.browser = chrome;
+    if (options.setup) options.setup(chrome, context);
     context.self = context;
     vm.createContext(context);
     context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(SRC, file), 'utf8'), context, { filename: file }));
@@ -90,30 +91,36 @@ loadBackground.queriedTabs = [];
 async function run() {
     let app = loadBackground();
     assert.strictEqual((await app.message({ action: 'getCurrencyRates' })).USD, undefined, 'new installs never receive fabricated USD504 defaults');
-    let response = await app.message({ action: 'validateDomain', pattern: '*://*.example.com/*' });
+    let response = await app.message({ action: 'validateDomain', pattern: 'https://*.example.com/*' });
     assert.strictEqual(response.valid, true);
-    assert.strictEqual(response.pattern, '*://*.example.com/*');
-    assert.strictEqual(response.origin, '*://*.example.com/*');
+    assert.strictEqual(response.pattern, 'https://*.example.com/*');
+    assert.strictEqual(response.origin, 'https://*.example.com/*');
+    assert.strictEqual((await app.message({ action: 'validateDomain', pattern: '*://*.example.com/*' })).origin, 'https://*.example.com/*', 'an address without a scheme asks for https only');
+    for (const pattern of ['http://*.example.com/*', 'file://*/*', '*://*/*', 'https://*/*']) {
+        assert.strictEqual((await app.message({ action: 'validateDomain', pattern })).valid, false, pattern + ' cannot be added');
+    }
     assert.strictEqual((await app.message({ action: 'validateDomain', pattern: '*://example.com.evil[/*' })).valid, false);
     assert.strictEqual((await app.message({ action: 'requestOptionalPermission', origin: '*://evil[/*' })).granted, false);
 
-    response = await app.message({ action: 'addDomain', domain: { pattern: '*://*.example.com/*', siteId: 'fstravel' } });
+    response = await app.message({ action: 'addDomain', domain: { pattern: 'https://*.example.com/*', siteId: 'fstravel' } });
     assert.strictEqual(response.success, false);
     assert.strictEqual(response.code, 'permission_required');
-    assert.strictEqual(response.origin, '*://*.example.com/*');
+    assert.strictEqual(response.origin, 'https://*.example.com/*');
     assert.strictEqual(app.storage.customDomains, undefined);
 
     loadBackground.permissionGranted = true;
     app = loadBackground();
-    response = await app.message({ action: 'addDomain', domain: { pattern: '*://*.example.com/*', siteId: 'fstravel' } });
+    response = await app.message({ action: 'addDomain', domain: { pattern: 'https://*.example.com/*', siteId: 'fstravel' } });
     assert.strictEqual(response.success, true);
-    assert.strictEqual(JSON.stringify(app.storage.customDomains), JSON.stringify([{ pattern: '*://*.example.com/*', siteId: 'fstravel' }]));
+    assert.strictEqual(JSON.stringify(app.storage.customDomains), JSON.stringify([{ pattern: 'https://*.example.com/*', siteId: 'fstravel' }]));
 
     app = loadBackground({ customDomains: [{ pattern: '*://*.example.com/*', siteId: 'fstravel' }] });
     app.events.tabUpdated.fire(1, { status: 'complete' }, { url: 'https://example.com.evil/path' });
     assert.strictEqual(app.sent.length, 0, 'wildcard domain must not match hostname suffix attacks');
     app.events.tabUpdated.fire(2, { status: 'complete' }, { url: 'https://sub.example.com/path' });
     assert.strictEqual(app.sent.length, 1, 'valid subdomain should match');
+    app.events.tabUpdated.fire(3, { status: 'complete' }, { url: 'http://sub.example.com/path' });
+    assert.strictEqual(app.sent.length, 1, 'an address saved by an older version does not reach http pages');
 
     app = loadBackground();
     for (const url of [
@@ -123,6 +130,8 @@ async function run() {
         'https://b2b.fstravel.by/bron'
     ]) app.events.tabUpdated.fire(1, { status: 'complete' }, { url });
     assert.strictEqual(app.sent.length, 4, 'all Fstravel and FUN&SUN B2B domains are recognized');
+    app.events.tabUpdated.fire(1, { status: 'complete' }, { url: 'http://b2b.fstravel.kz/bron' });
+    assert.strictEqual(app.sent.length, 4, 'operator page opened over http is left alone');
 
     app = loadBackground();
     app.events.tabUpdated.fire(7, { url: 'https://b2b.fstravel.kz/bron' }, { url: 'https://b2b.fstravel.kz/bron' });
@@ -179,14 +188,36 @@ async function run() {
         language: 'en', autoFill: true, defaultEmail: 'owner@example.com', operatorCreds: { password: 'secret' },
         touristTemplates: [{ iin: '900115499990' }], customDomains: [{ pattern: '*://*.example.com/*', siteId: 'fstravel' }]
     } } });
-    assert.strictEqual(response.success, true);
-    assert.deepStrictEqual(Object.keys(app.storage).sort(), ['autoFill', 'language']);
+    assert.strictEqual(response, undefined);
+    assert.deepStrictEqual(Object.keys(app.storage), [], 'settings cannot be imported by a message, without the confirmation in the popup');
 
     app = loadBackground({ fillHistory: [{
         timestamp: Date.now(), site: 'fstravel', name: 'DUMMY SARAH', passport: 'N11223344',
         iin: '900115499990', birthDate: '15.01.1990', success: true, warnings: []
     }] });
     assert.strictEqual(app.storage.fillHistory[0].name, 'D*** S***', 'existing history is migrated on worker start');
+
+    // A spreadsheet must see eight cells in every row, whatever the text and the date format of the locale.
+    app = loadBackground({ fillHistory: [
+        { timestamp: Date.now(), site: 'fstravel', name: 'DUMMY SARAH', passport: 'N11223344', iin: '900115499990', birthDate: '15.01.1990',
+            success: false, warnings: ['Check "IIN", birth date', 'two\nlines'] },
+        { timestamp: Date.now(), site: 'joinup', name: 'DUMMY SARAH', passport: 'N11223344', iin: '900115499990', birthDate: '15.01.1990', success: true, warnings: ['line one\nline two'] }
+    ] });
+    const csvRows = [];
+    (await app.message({ action: 'exportCSV' })).csv.replace(/^\uFEFF/, '').replace(/(?:"((?:[^"]|"")*)"|([^",\n]*))(,|\n|$)/g, function(all, quoted, plain, end, offset, text) {
+        if (!csvRows.length || csvRows.at(-1).done) csvRows.push({ cells: [] });
+        csvRows.at(-1).cells.push(quoted === undefined ? plain : quoted.replace(/""/g, '"'));
+        csvRows.at(-1).done = end !== ',';
+        return all;
+    });
+    const csvTable = csvRows.map(row => row.cells).filter(cells => cells.join('') !== '');
+    assert.deepStrictEqual(csvTable.map(cells => cells.length), [8, 8, 8], 'every CSV row has the eight cells of the header');
+    assert.deepStrictEqual(csvTable[0], ['Date', 'Site', 'Name', 'Passport', 'IIN', 'BirthDate', 'Success', 'Warnings']);
+    assert.deepStrictEqual(csvTable[1].slice(1), ['fstravel', 'D*** S***', '*****3344', '********9990', '**.**.1990', 'NO', 'Check "IIN", birth date; two\nlines'],
+        'commas, quotes and line breaks of a warning stay inside its cell');
+    assert.deepStrictEqual(csvTable[1][0], new Date(app.storage.fillHistory[0].timestamp).toLocaleString(), 'the date keeps its comma and stays one cell');
+    assert.deepStrictEqual(csvTable[2].slice(1), ['joinup', 'D*** S***', '*****3344', '********9990', '**.**.1990', 'YES', 'line one\nline two'],
+        'a line break alone is enough to quote the cell');
 
     const oldTimestamp = Date.now() - 31 * 24 * 60 * 60 * 1000;
     app = loadBackground({ fillHistory: [{ timestamp: oldTimestamp, name: 'Old Name', passport: 'N00000000', iin: '000000000000' }] });
@@ -357,6 +388,59 @@ async function run() {
     assert.strictEqual(response.error, 'Storage unavailable');
     assert.strictEqual(app.storage.operatorRates, undefined);
 
+    // Chrome: documents are read in one offscreen document, opened on demand.
+    const offscreen = { open: 0, created: [], pings: [], fail: false };
+    app = loadBackground({}, undefined, { setup(chrome) {
+        chrome.runtime.getContexts = async () => new Array(offscreen.open).fill({});
+        chrome.runtime.sendMessage = async message => { offscreen.pings.push(message); };
+        chrome.offscreen = { async createDocument(details) {
+            if (offscreen.fail) throw new Error('Only a single offscreen document may be created.');
+            offscreen.created.push(details);
+            offscreen.open = 1;
+        } };
+    } });
+    const starts = await Promise.all([app.message({ action: 'prepareParser' }), app.message({ action: 'prepareParser' })]);
+    assert.deepStrictEqual(starts.map(start => start.target), ['offscreen', 'offscreen']);
+    assert.strictEqual(offscreen.created.length, 1, 'simultaneous drops open one offscreen document');
+    assert.strictEqual(offscreen.created[0].url, 'offscreen.html');
+    assert.deepStrictEqual(Array.from(offscreen.created[0].reasons), ['WORKERS']);
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).target, 'offscreen');
+    assert.strictEqual(offscreen.created.length, 1, 'an open offscreen document is reused');
+    assert.deepStrictEqual(offscreen.pings.map(ping => ping.target + ':' + ping.action), ['offscreen:ping', 'offscreen:ping'], 'each start pings the document so it stays open for the file');
+    assert.strictEqual(await app.message({ target: 'offscreen', action: 'parseDocument', data: 'AA==' }), undefined, 'messages for the offscreen document are left to it');
+    offscreen.open = 0;
+    offscreen.fail = true;
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Only a single offscreen document may be created.');
+
+    // Firefox: the background page loads the parser libraries on first use and reads the file itself.
+    const loadedScripts = [];
+    const parsed = [];
+    app = loadBackground({}, undefined, { firefox: true, setup(_chrome, context) {
+        context.document = { createElement: () => ({}), head: { appendChild(script) {
+            loadedScripts.push(script.src);
+            if (script.src === 'lib/pdf.min.js') context.pdfjsLib = { name: 'pdfjs' };
+            if (script.src === 'lib/document-reader.js') context.DocumentReader = { async readEncoded(message, options) {
+                parsed.push([message.name, message.type, message.data, options.pdfjs.name]);
+                if (!message.data) throw new Error('Invalid file');
+                return { records: [{ number: 'N11223344' }], pageCount: 1, skippedPages: 0 };
+            } };
+            queueMicrotask(script.onload);
+        } } };
+    } });
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).target, 'background');
+    assert.deepStrictEqual(loadedScripts, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js']);
+    response = await app.message({ target: 'background', action: 'parseDocument', name: 'scan.pdf', type: 'application/pdf', data: 'AA==' });
+    assert.strictEqual(response.records[0].number, 'N11223344');
+    assert.deepStrictEqual(parsed, [['scan.pdf', 'application/pdf', 'AA==', 'pdfjs']]);
+    assert.strictEqual(loadedScripts.length, 3, 'parser libraries are loaded once');
+    assert.strictEqual((await app.message({ target: 'background', action: 'parseDocument', name: 'empty.pdf' })).error, 'Invalid file');
+    app = loadBackground({}, undefined, { firefox: true, setup(_chrome, context) {
+        context.document = { createElement: () => ({}), head: { appendChild(script) { queueMicrotask(script.onerror); } } };
+    } });
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Cannot load lib/pdf.min.js');
+    app = loadBackground();
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Document parser is unavailable', 'no parser host means an error, not a hang');
+
     if (!process.env.PASSPORT_SKIP_BUILD_TESTS) execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.js')], { cwd: ROOT });
     const source = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json')));
     const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/chrome/manifest.json')));
@@ -367,8 +451,8 @@ async function run() {
         assert.strictEqual(manifest.content_scripts[0].all_frames, true);
         assert(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"));
     }
-    assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['*://*/*']);
-    assert.deepStrictEqual(firefoxManifest.optional_permissions, ['*://*/*']);
+    assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*']);
+    assert.deepStrictEqual(firefoxManifest.optional_permissions, ['https://*/*']);
     for (const build of ['chrome', 'firefox']) {
         assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/worker.min.js')));
         assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/tesseract-core.wasm.js')));

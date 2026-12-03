@@ -14,6 +14,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     var TEMPLATE_FIELDS = ['id', 'templateName'].concat(Object.keys(TEMPLATE_INPUTS));
     var templateUploadId = 0;
     var toolsUploadId = 0;
+    var pendingImport = null;
     var IMPORT_RULES = {
         defaultEmail: 'string', defaultPhone: 'string', autoFill: 'boolean', language: 'language',
         rateSource: 'rateSource', touristTemplates: 'templates'
@@ -47,11 +48,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             else if (rule === 'boolean' && typeof value === 'boolean') clean[key] = value;
             else if (rule === 'language' && (value === 'ru' || value === 'en')) clean[key] = value;
             else if (rule === 'rateSource' && rateSources.includes(value)) clean[key] = value;
-            else if (rule === 'domains' && Array.isArray(value) && value.length <= 100 && value.every(function(v) {
-                return v && /^\*:\/\/(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*\/\*$/.test(v.pattern) && ['fstravel', 'kompastour', 'kazunion', 'joinup', 'anex', 'selfie', 'pegast', 'sanat', 'abk'].includes(v.siteId);
-            })) {
-                clean[key] = value.map(function(v) { return { pattern: v.pattern, siteId: v.siteId }; });
-            } else if (rule === 'templates' && Array.isArray(value) && value.length <= 200 && value.every(function(v) {
+            else if (rule === 'templates' && Array.isArray(value) && value.length <= 200 && value.every(function(v) {
                 if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
                 var template = normalizeTemplate(v);
                 return typeof template.id === 'string' && template.id.trim().length > 0 &&
@@ -262,13 +259,13 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         if (!listEl) return;
 
         var defaults = [
-            '*://*.fstravel.asia/*', '*://*.fstravel.com/*',
-            '*://*.fstravel.kz/*', '*://*.fstravel.by/*',
-            '*://*.kompastour.kz/*', '*://*.kompastour.com/*',
-            '*://*.kazunion.com/*',
-            '*://*.joinup.kz/*', '*://*.anextour.kz/*',
-            '*://*.selfietravel.kz/*', '*://*.pegast.asia/*',
-            '*://*.sanat.kz/*', '*://*.abktourism.kz/*'
+            'https://*.fstravel.asia/*', 'https://*.fstravel.com/*',
+            'https://*.fstravel.kz/*', 'https://*.fstravel.by/*',
+            'https://*.kompastour.kz/*', 'https://*.kompastour.com/*',
+            'https://*.kazunion.com/*',
+            'https://*.joinup.kz/*', 'https://*.anextour.kz/*',
+            'https://*.selfietravel.kz/*', 'https://*.pegast.asia/*',
+            'https://*.sanat.kz/*', 'https://*.abktourism.kz/*'
         ];
 
         var html = '';
@@ -455,6 +452,15 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         });
     }
 
+    // pdf.js and Tesseract are loaded with the first document, not every time the popup opens.
+    var readerScripts = null;
+    function readDocument(file) {
+        if (!readerScripts) readerScripts = Utils.loadScripts(document, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js']);
+        return readerScripts.then(function() {
+            return DocumentReader.read(file, { pdfjs: window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib });
+        });
+    }
+
     async function parsePdfToTemplate(file) {
         var uploadId = ++templateUploadId;
         populateTemplateFields({}, document);
@@ -466,7 +472,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         document.getElementById('saveTemplateBtn').disabled = true;
         try {
             showMsg('Распознавание документа…', 'info');
-            var result = await DocumentReader.read(file, { pdfjs: window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib });
+            var result = await readDocument(file);
             if (uploadId !== templateUploadId) return;
             if (result.records.length !== 1) {
                 showMsg(result.records.length > 1 ? 'Multiple documents: choose one document file for a template' : 'No document data found', 'error');
@@ -585,7 +591,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         input.classList.remove('error', 'warning');
         input.classList.add('success');
         result.className = 'tool-result show ' + categoryClass;
-        result.innerHTML = '<div class="tool-result-title">' + years + ' ' + t('months') + ', ' + months + '</div>' +
+        result.innerHTML = '<div class="tool-result-title">' + years + ' ' + t('years') + ' ' + months + ' ' + t('months') + '</div>' +
             '<div class="tool-result-data">' +
             '<dt>' + t('age_calc') + '</dt><dd>' + years + 'y ' + months + 'm ' + days + 'd</dd>' +
             '<dt>Category</dt><dd>' + category + '</dd>' +
@@ -628,28 +634,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         result.innerHTML = '<div class="tool-result-title">' + t('result') + '</div>' +
             '<div style="font-size:13px;font-weight:600;margin:6px 0;">' + escapeHtml(upper) + '</div>';
         appendCopyButton(result, upper);
-    }
-
-    function copyDefaultEmail() {
-        chrome.storage.local.get(['defaultEmail'], function(res) {
-            if (res.defaultEmail) {
-                navigator.clipboard.writeText(res.defaultEmail);
-                showMsg(t('email_copied'), 'success');
-            } else {
-                showMsg(t('no_email'), 'error');
-            }
-        });
-    }
-
-    function copyDefaultPhone() {
-        chrome.storage.local.get(['defaultPhone'], function(res) {
-            if (res.defaultPhone) {
-                navigator.clipboard.writeText(res.defaultPhone);
-                showMsg(t('phone_copied'), 'success');
-            } else {
-                showMsg(t('no_phone'), 'error');
-            }
-        });
     }
 
     /* ==================== CURRENCY RATES ==================== */
@@ -855,6 +839,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     }
 
     function importSettings() {
+        finishImport(false); // the file chosen before is no longer on offer
         var input = document.createElement('input');
         input.type = 'file';
         input.accept = '.json,application/json';
@@ -894,17 +879,14 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     showMsg(t('invalid_json'), 'error');
                     return;
                 }
-
-                chrome.storage.local.set(data, function() {
-                    if (chrome.runtime.lastError) {
-                        showMsg(chrome.runtime.lastError.message || t('import_failed'), 'error');
-                    } else {
-                        showMsg(t('settings_imported'), 'success');
-                        loadSettings();
-                        loadDomains();
-                        loadCredentials();
-                    }
-                });
+                if (!Object.keys(data).length) {
+                    showMsg(t('import_empty'), 'error');
+                    return;
+                }
+                // Nothing is saved until the person has seen what the file changes.
+                pendingImport = data;
+                document.getElementById('importSummary').textContent = importSummary(data);
+                document.getElementById('importConfirm').hidden = false;
             } catch (err) {
                 showMsg(t('invalid_json'), 'error');
             } finally {
@@ -917,6 +899,34 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         };
         reader.readAsText(file);
         input.value = '';
+    }
+
+    function importSummary(data) {
+        var lines = [t('import_confirm')];
+        if ('defaultEmail' in data) lines.push(t('email') + ': ' + data.defaultEmail);
+        if ('defaultPhone' in data) lines.push(t('phone') + ': ' + data.defaultPhone);
+        if ('autoFill' in data) lines.push(t('auto_fill') + ': ' + t(data.autoFill ? 'import_on' : 'import_off'));
+        if ('language' in data) lines.push(t('language') + ': ' + data.language);
+        if ('rateSource' in data) lines.push(t('rate_source') + ': ' + data.rateSource);
+        if ('touristTemplates' in data) lines.push(t('templates') + ': ' + data.touristTemplates.length + ' — ' + t('import_replaces'));
+        return lines.join('\n');
+    }
+
+    function finishImport(apply) {
+        var data = pendingImport;
+        pendingImport = null;
+        document.getElementById('importConfirm').hidden = true;
+        if (!apply || !data) return;
+        chrome.storage.local.set(data, function() {
+            if (chrome.runtime.lastError) {
+                showMsg(chrome.runtime.lastError.message || t('import_failed'), 'error');
+            } else {
+                showMsg(t('settings_imported'), 'success');
+                loadSettings();
+                loadDomains();
+                loadCredentials();
+            }
+        });
     }
 
     /* ==================== UTILITIES ==================== */
@@ -1034,7 +1044,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
         try {
             if (file.size > 25 * 1024 * 1024) throw new Error('File is too large (25 MB max)');
-            var result = await DocumentReader.read(file, { pdfjs: window.pdfjsLib || self.pdfjsLib || globalThis.pdfjsLib });
+            var result = await readDocument(file);
             if (uploadId !== toolsUploadId) return;
             preview.innerHTML = result.records.map(renderParsedDocument).join('');
             if (!result.records.length) preview.innerHTML = '<div>No document data found</div>';
@@ -1182,7 +1192,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else {
                 creds[op].push({ login: login, password: password, label: label });
             }
-            chrome.storage.local.set({ operatorCreds: creds }, function() {
+            // autoLoginAt: a corrected password may be tried at once.
+            chrome.storage.local.set({ operatorCreds: creds, autoLoginAt: {} }, function() {
                 if (chrome.runtime.lastError) {
                     showMsg(chrome.runtime.lastError.message, 'error');
                     return;
@@ -1265,6 +1276,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         document.getElementById('saveTemplateBtn').addEventListener('click', saveTemplate);
         document.getElementById('exportBtn').addEventListener('click', exportSettings);
         document.getElementById('importBtn').addEventListener('click', importSettings);
+        document.getElementById('importApplyBtn').addEventListener('click', function() { finishImport(true); });
+        document.getElementById('importCancelBtn').addEventListener('click', function() { finishImport(false); });
         document.getElementById('exportCsvBtn').addEventListener('click', exportCSV);
         document.getElementById('clearHistoryBtn').addEventListener('click', clearHistory);
         document.getElementById('saveCredBtn').addEventListener('click', saveCredential);

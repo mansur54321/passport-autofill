@@ -60,7 +60,8 @@ assert(!/onclick\s*=/.test(popupCode), 'generated markup contains no inline oncl
 assert(popupCode.includes('file.size > 1024 * 1024'), 'settings import is size-limited');
 assert(popupCode.includes("chrome.permissions.request({ origins: [res.origin] }"), 'custom domain requests host permission');
 const popupHtml = fs.readFileSync(path.join(SRC, 'popup.html'), 'utf8');
-assert(popupHtml.includes('src="lib/document-reader.js"') && popupHtml.includes('src="lib/tesseract.min.js"'), 'popup loads shared reader and local OCR runtime');
+assert(!/lib\/(?:pdf|tesseract|document-reader)/.test(popupHtml), 'opening the popup loads neither pdf.js nor Tesseract');
+assert(popupHtml.indexOf('src="lib/utils.js"') > 0 && popupHtml.indexOf('src="lib/utils.js"') < popupHtml.indexOf('src="popup.js"'), 'the script loader is on the page before the popup code');
 
 console.log('\n=== Language whitelist ===');
 const langWrites = [];
@@ -69,6 +70,7 @@ new Function('self', 'chrome', 'document', i18nCode)(i18nSelf, { storage: { loca
 i18nSelf.setLang('de');
 equal(langWrites.pop(), { language: 'ru' }, 'unsupported language falls back to Russian');
 equal(i18nSelf.t('settings'), 'Настройки', 'translation uses whitelisted language');
+equal([i18nSelf.t('years'), i18nSelf.t('months')], ['г.', 'мес.'], 'years and months have their own labels');
 
 // Run actual popup initialization and registered handlers; no source extraction or mocked parser validation.
 async function testTemplateHandlers() {
@@ -86,9 +88,11 @@ async function testTemplateHandlers() {
         return elements.get(id);
     };
     let init;
+    const loadedScripts = [];
     const doc = {
         getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [],
-        querySelector: getElement, addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; }
+        querySelector: getElement, addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; },
+        createElement: () => ({}), head: { appendChild(script) { loadedScripts.push(script.src); queueMicrotask(script.onload); } }
     };
     const sent = [];
     let fillResponse = { success: true };
@@ -109,7 +113,9 @@ async function testTemplateHandlers() {
     };
     const readFiles = [];
     // Reader owns PDF.js/Tesseract; popup tests mock that module boundary, preserving actual parser validation.
+    const scriptsAtRead = [];
     const documentReader = { async read(file) {
+        scriptsAtRead.push(loadedScripts.length);
         readFiles.push(file);
         if (file.result) return await file.result;
         return { records: [{ ...parser.parse(await file.text), sourcePage: 1 }], pageCount: 1, skippedPages: 0 };
@@ -131,6 +137,10 @@ async function testTemplateHandlers() {
         authority: 'AUTHORITY A', gender: '0', email: 'a@example.com', phone: '77010000000'
     };
     console.log('\n=== Template handler regressions ===');
+    getElement('birthDateInput').value = '15.01.1990';
+    getElement('calcAgeBtn').listeners.click();
+    assert(/<div class="tool-result-title">\d+ years \d+ months<\/div>/.test(getElement('ageResult').innerHTML), 'age shows years as years and months as months');
+    equal(loadedScripts, [], 'nothing is loaded for the reader until a document is chosen');
     populate(personA);
     getElement('tplName').value = 'Trip label';
     getElement('email').value = 'operator@example.com';
@@ -186,6 +196,8 @@ async function testTemplateHandlers() {
     getElement('tplPdfDrop').listeners.drop({ preventDefault() {}, dataTransfer: { files: [{ type: 'image/png', size: 26 * 1024 * 1024 }] } });
     equal(snapshot(), fieldIds.map(() => ''), 'failed oversize upload also clears previous person');
     equal(readFiles.length, readCount, 'oversize template is rejected before invoking shared reader');
+    equal(loadedScripts, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'], 'pdf.js, Tesseract and the reader are loaded with the first document, once');
+    assert(scriptsAtRead.length > 3 && scriptsAtRead.every(count => count === 3), 'every document is read after the reader scripts have loaded');
 
     const save = () => getElement('saveTemplateBtn').listeners.click();
     populate({ ...personA, iin: '' });
@@ -244,8 +256,11 @@ function testRateAndCredentialHandlers() {
         return elements.get(id);
     };
     let init;
-    const doc = { getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [],
-        createElement: () => ({ addEventListener() {} }), addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; } };
+    const created = [];
+    const doc = { getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [], body: { appendChild() {} },
+        createElement: () => { created.push({ style: {}, listeners: {}, click() {}, addEventListener(event, listener) { this.listeners[event] = listener; } }); return created.at(-1); },
+        addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; } };
+    class FileReader { readAsText(file) { this.onload({ target: { result: file.text } }); } }
     const storage = { rateSource: 'nbkz' };
     const storageListeners = [];
     const sent = [];
@@ -279,9 +294,9 @@ function testRateAndCredentialHandlers() {
         }, onChanged: { addListener: listener => storageListeners.push(listener) } },
         tabs: { query: (query, callback) => callback(tabs), sendMessage(id, message, callback) { sent.push(message); pageRequests.push({ message, callback }); } }
     };
-    new Function('self', 'document', 'window', 'chrome', 'PassportParser', 'navigator', 't', 'setLang', 'setTimeout', 'clearTimeout', 'Utils', popupCode)(
+    new Function('self', 'document', 'window', 'chrome', 'PassportParser', 'navigator', 't', 'setLang', 'setTimeout', 'clearTimeout', 'Utils', 'FileReader', popupCode)(
         {}, doc, { matchMedia: () => ({ matches: false }) }, chrome, {}, {}, key => key, () => {},
-        (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; }, id => timers.delete(id), sharedUtils
+        (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; }, id => timers.delete(id), sharedUtils, FileReader
     );
     init();
     const selectSource = source => { getElement('rateSourceSelect').value = source; getElement('rateSourceSelect').listeners.change(); };
@@ -382,15 +397,50 @@ function testRateAndCredentialHandlers() {
     getElement('credOperator').value = 'joinup'; getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = '  synthetic password  ';
     getElement('saveCredBtn').listeners.click();
     equal(storage.operatorCreds.joinup[0].password, '  synthetic password  ', 'credential save preserves meaningful password whitespace');
+    storage.autoLoginAt = { joinup: 1 };
     equal(getElement('credPassword').value, '', 'new saved password is removed from input');
     getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = ' updated password ';
     getElement('saveCredBtn').listeners.click();
     equal(storage.operatorCreds.joinup[0].password, ' updated password ', 'existing account password updates exactly');
+    equal(storage.autoLoginAt, {}, 'a corrected password may be tried at once');
     equal(getElement('credPassword').value, '', 'updated password is also removed from input');
     setError = 'Storage quota exceeded'; getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = 'not-saved';
     getElement('saveCredBtn').listeners.click();
     equal(getElement('msg').textContent, 'Storage quota exceeded', 'credential storage failure cannot report success');
     equal(storage.operatorCreds.joinup[0].password, ' updated password ', 'failed update preserves saved credentials');
+    setError = '';
+
+    console.log('\n=== Settings import asks first ===');
+    const importFile = settings => {
+        getElement('importBtn').listeners.click();
+        const input = created.at(-1);
+        input.files = [{ size: 100, text: JSON.stringify(settings) }];
+        input.listeners.change({ target: input });
+    };
+    const before = JSON.stringify(storage);
+    importFile({ data: { autoFill: true, defaultEmail: 'import@example.com', touristTemplates: [{ id: 'tpl_1', templateName: 'Tourist 1' }],
+        operatorCreds: { joinup: [{ login: 'x', password: 'y' }] } } });
+    equal(JSON.stringify(storage), before, 'a chosen file changes nothing by itself');
+    equal(getElement('importConfirm').hidden, false, 'the file contents are shown for confirmation');
+    equal(getElement('importSummary').textContent, 'import_confirm\nemail: import@example.com\nauto_fill: import_on\ntemplates: 1 — import_replaces', 'the confirmation names every setting the file changes');
+    getElement('importCancelBtn').listeners.click();
+    equal(getElement('importConfirm').hidden, true, 'Cancel closes the confirmation');
+    getElement('importApplyBtn').listeners.click();
+    equal(JSON.stringify(storage), before, 'a cancelled import cannot be applied afterwards');
+    importFile({ autoFill: false });
+    equal(getElement('importSummary').textContent, 'import_confirm\nauto_fill: import_off', 'turning autofill off is named as well');
+    importFile({ data: { autoFill: true, defaultEmail: 'import@example.com' } });
+    getElement('importApplyBtn').listeners.click();
+    assert(storage.autoFill === true && storage.defaultEmail === 'import@example.com', 'Apply saves the settings of the last chosen file');
+    equal(getElement('importConfirm').hidden, true, 'Apply closes the confirmation');
+    equal(getElement('msg').textContent, 'settings_imported', 'Apply reports the import');
+    const applied = JSON.stringify(storage);
+    importFile({ autoFill: false });
+    importFile({ customDomains: [{ pattern: 'https://*.example.com/*', siteId: 'anex' }], operatorCreds: {} });
+    equal(getElement('msg').textContent, 'import_empty', 'a file without settings is reported, not confirmed');
+    equal(getElement('importConfirm').hidden, true, 'and the file chosen before it is no longer on offer');
+    getElement('importApplyBtn').listeners.click();
+    equal(JSON.stringify(storage), applied, 'nor can it be applied');
 }
 
 testTemplateHandlers().then(testRateAndCredentialHandlers).catch(error => { failed++; console.error(error); }).finally(() => {

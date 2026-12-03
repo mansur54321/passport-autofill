@@ -233,19 +233,19 @@ if (typeof importScripts === 'function') {
     /* ==================== DYNAMIC DOMAIN INJECTION ==================== */
 
     const DEFAULT_DOMAINS = [
-        { pattern: '*://*.fstravel.asia/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.com/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.kz/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.by/*', siteId: 'fstravel' },
-        { pattern: '*://*.kompastour.kz/*', siteId: 'kompastour' },
-        { pattern: '*://*.kompastour.com/*', siteId: 'kompastour' },
-        { pattern: '*://*.kazunion.com/*', siteId: 'kazunion' },
-        { pattern: '*://*.joinup.kz/*', siteId: 'joinup' },
-        { pattern: '*://*.anextour.kz/*', siteId: 'anex' },
-        { pattern: '*://*.selfietravel.kz/*', siteId: 'selfie' },
-        { pattern: '*://*.pegast.asia/*', siteId: 'pegast' },
-        { pattern: '*://*.sanat.kz/*', siteId: 'sanat' },
-        { pattern: '*://*.abktourism.kz/*', siteId: 'abk' }
+        { pattern: 'https://*.fstravel.asia/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.com/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.kz/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.by/*', siteId: 'fstravel' },
+        { pattern: 'https://*.kompastour.kz/*', siteId: 'kompastour' },
+        { pattern: 'https://*.kompastour.com/*', siteId: 'kompastour' },
+        { pattern: 'https://*.kazunion.com/*', siteId: 'kazunion' },
+        { pattern: 'https://*.joinup.kz/*', siteId: 'joinup' },
+        { pattern: 'https://*.anextour.kz/*', siteId: 'anex' },
+        { pattern: 'https://*.selfietravel.kz/*', siteId: 'selfie' },
+        { pattern: 'https://*.pegast.asia/*', siteId: 'pegast' },
+        { pattern: 'https://*.sanat.kz/*', siteId: 'sanat' },
+        { pattern: 'https://*.abktourism.kz/*', siteId: 'abk' }
     ];
 
     function getCustomDomains(callback) {
@@ -262,13 +262,14 @@ if (typeof importScripts === 'function') {
 
     function validateDomainPattern(pattern) {
         if (typeof pattern !== 'string') return { valid: false, error: 'Invalid pattern' };
-        var match = pattern.trim().toLowerCase().match(/^\*:\/\/(\*\.)?([^/*?]+)\/\*$/);
-        if (!match) return { valid: false, error: 'Use *://*.example.com/* format' };
+        // Addresses saved by older versions start with *:// and now mean https as well.
+        var match = pattern.trim().toLowerCase().match(/^(?:\*|https):\/\/(\*\.)?([^/*?]+)\/\*$/);
+        if (!match) return { valid: false, error: 'Use https://*.example.com/* format' };
         var hostname = match[2];
         if (hostname.length > 253 || hostname.includes('..') || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) {
             return { valid: false, error: 'Invalid hostname' };
         }
-        var normalized = '*://' + (match[1] || '') + hostname + '/*';
+        var normalized = 'https://' + (match[1] || '') + hostname + '/*';
         return { valid: true, pattern: normalized, origin: normalized, hostname: hostname, subdomains: !!match[1] };
     }
 
@@ -277,7 +278,7 @@ if (typeof importScripts === 'function') {
         if (!rule.valid) return false;
         try {
             var parsed = new URL(url);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+            if (parsed.protocol !== 'https:') return false;
             var hostname = parsed.hostname.toLowerCase();
             return hostname === rule.hostname || (rule.subdomains && hostname.endsWith('.' + rule.hostname));
         } catch (e) {
@@ -293,7 +294,7 @@ if (typeof importScripts === 'function') {
     }
 
     function injectContentScripts(tabId, frameId) {
-        const scripts = ['lib/pdf.min.js', 'lib/utils.js', 'i18n.js', 'passport-parser.js', 'lib/tesseract.min.js', 'lib/document-reader.js', 'content.js'];
+        const scripts = ['lib/utils.js', 'i18n.js', 'passport-parser.js', 'content.js'];
         const css = ['style.css'];
         const target = frameId === undefined ? { tabId: tabId, allFrames: true } : { tabId: tabId, frameIds: [frameId] };
 
@@ -402,33 +403,40 @@ if (typeof importScripts === 'function') {
         chrome.action.setBadgeBackgroundColor({ color: color, tabId: tabId });
     }
 
-    function extractPdfText(pdf) {
-        var pages = [];
-        var count = Math.min(pdf.numPages || 1, 3);
-        var chain = Promise.resolve();
+    /* ==================== DOCUMENT PARSER HOST ==================== */
 
-        for (let pageNum = 1; pageNum <= count; pageNum++) {
-            chain = chain.then(function() {
-                return pdf.getPage(pageNum).then(function(page) {
-                    return page.getTextContent();
-                }).then(function(textContent) {
-                    pages.push(textContent.items.map(function(item) { return item.str; }).join('\n'));
-                });
+    // pdf.js and Tesseract need a document that may start extension workers:
+    // an offscreen document in Chrome, this background page itself in Firefox.
+    let parserOpening = null;
+
+    async function openOffscreenParser() {
+        const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+        if (!open.length) {
+            await chrome.offscreen.createDocument({
+                url: 'offscreen.html',
+                reasons: ['WORKERS'],
+                justification: 'Read passport PDFs and photos with pdf.js and Tesseract workers'
             });
         }
-
-        return chain.then(function() { return pages.join('\n'); });
+        // The ping restarts the idle timer of the document, so it cannot close before the file arrives.
+        await chrome.runtime.sendMessage({ target: 'offscreen', action: 'ping' });
+        return 'offscreen';
     }
 
-    function renderPdfPage(pdf) {
-        return pdf.getPage(1).then(function(page) {
-            if (typeof OffscreenCanvas === 'undefined') throw new Error('PDF OCR rendering is unavailable');
-            var viewport = page.getViewport({ scale: 2 });
-            var canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-            return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise.then(function() {
-                return canvas.convertToBlob({ type: 'image/png' });
-            }).then(function(blob) { return blob.arrayBuffer(); });
-        });
+    function loadParserScripts() {
+        if (typeof DocumentReader !== 'undefined') return Promise.resolve('background');
+        if (typeof document === 'undefined') return Promise.reject(new Error('Document parser is unavailable'));
+        return Utils.loadScripts(document, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'])
+            .then(function() { return 'background'; });
+    }
+
+    // Concurrent drops share one start: Chrome allows a single offscreen document.
+    function prepareParser() {
+        if (!parserOpening) {
+            parserOpening = (chrome.offscreen ? openOffscreenParser() : loadParserScripts())
+                .finally(function() { parserOpening = null; });
+        }
+        return parserOpening;
     }
 
     /* ==================== MESSAGE HANDLER ==================== */
@@ -454,6 +462,8 @@ if (typeof importScripts === 'function') {
     });
 
     chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
+        if (message.target === 'offscreen') return false; // answered by offscreen.js
+
         if (message.action === 'checkUpdate') {
             updateStatus.error = null;
             fetch(GITHUB_API_URL)
@@ -495,63 +505,17 @@ if (typeof importScripts === 'function') {
             return false;
         }
 
-        if (message.action === 'parseDocument') {
-            try {
-                const bytes = new Uint8Array(message.data || []);
-                if (!bytes.byteLength || bytes.byteLength > 25 * 1024 * 1024) throw new Error('File is too large or empty (25 MB max)');
-                if (typeof DocumentReader === 'undefined' && typeof importScripts === 'function') {
-                    importScripts('lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js');
-                }
-                DocumentReader.read(new Blob([bytes], { type: 'application/pdf' }), { pdfjs: pdfjsLib })
-                    .then(sendResponse, error => sendResponse({ error: error.message }));
-            } catch (error) { sendResponse({ error: error.message }); }
+        if (message.action === 'prepareParser') {
+            prepareParser().then(function(target) { sendResponse({ target: target }); },
+                function(error) { sendResponse({ error: error && error.message || 'Document parser is unavailable' }); });
             return true;
         }
 
-        if (message.action === 'parsePdf') {
-            // Firefox: content scripts can't use ReadableStream (PDF.js needs it)
-            // Parse PDF in background where there are no CSP restrictions
-            try {
-                if (!message.data) {
-                    sendResponse({ error: 'No PDF data received' });
-                    return false;
-                }
-                var bytes = new Uint8Array(message.data);
-                if (typeof pdfjsLib === 'undefined' && typeof importScripts === 'function') {
-                    importScripts('lib/pdf.min.js');
-                    if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-                        pdfjsLib.GlobalWorkerOptions.workerSrc = '';
-                        if (typeof pdfjsLib.PDFWorker === 'function') {
-                            try { pdfjsLib.PDFWorker.disableWorker = true; } catch(e) {}
-                        }
-                    }
-                }
-                if (typeof pdfjsLib === 'undefined') {
-                    sendResponse({ error: 'pdfjsLib not available in background' });
-                    return false;
-                }
-                pdfjsLib.getDocument({ data: bytes, disableRange: true, disableStream: true, isEvalSupported: false }).promise
-                    .then(function(pdf) {
-                        return extractPdfText(pdf).then(function(text) {
-                            if (text.trim().length >= 20) {
-                                sendResponse({ text: text });
-                                return;
-                            }
-                            return renderPdfPage(pdf).then(function(image) {
-                                sendResponse({ text: text, image: image });
-                            }).catch(function() {
-                                sendResponse({ text: text });
-                            });
-                        }).finally(function() {
-                            if (pdf && typeof pdf.destroy === 'function') pdf.destroy();
-                        });
-                    })
-                    .catch(function(err) {
-                        sendResponse({ error: err.message });
-                    });
-            } catch(e) {
-                sendResponse({ error: e.message });
-            }
+        if (message.action === 'parseDocument') {
+            // Firefox only: Chrome pages send the file to the offscreen document.
+            loadParserScripts()
+                .then(function() { return DocumentReader.readEncoded(message, { pdfjs: pdfjsLib }); })
+                .then(sendResponse, function(error) { sendResponse({ error: error && error.message || 'Document error' }); });
             return true;
         }
 
@@ -712,35 +676,12 @@ if (typeof importScripts === 'function') {
                 const history = res.fillHistory || [];
                 let csv = '\uFEFFDate,Site,Name,Passport,IIN,BirthDate,Success,Warnings\n';
                 history.forEach(function(h) {
-                    const date = new Date(h.timestamp).toLocaleString();
-                    const name = (h.name || '').replace(/,/g, ';');
-                    const warnings = (h.warnings || []).join('; ').replace(/,/g, ';');
-                    csv += [date, h.site || '', name, h.passport || '', h.iin || '', h.birthDate || '', h.success ? 'YES' : 'NO', warnings].join(',') + '\n';
+                    csv += [new Date(h.timestamp).toLocaleString(), h.site || '', h.name || '', h.passport || '', h.iin || '',
+                        h.birthDate || '', h.success ? 'YES' : 'NO', (h.warnings || []).join('; ')].map(csvCell).join(',') + '\n';
                 });
                 sendResponse({ csv: csv });
             });
             return true;
-        }
-
-        if (message.action === 'importSettings') {
-            try {
-                const imported = message.settings;
-                if (!imported || !imported.data || typeof imported.data !== 'object' || Array.isArray(imported.data)) {
-                    sendResponse({ success: false, error: 'Invalid format' });
-                    return false;
-                }
-                var safeImport = {};
-                if (imported.data.language === 'ru' || imported.data.language === 'en') safeImport.language = imported.data.language;
-                if (typeof imported.data.autoFill === 'boolean') safeImport.autoFill = imported.data.autoFill;
-                if (Object.prototype.hasOwnProperty.call(RATE_SOURCES, imported.data.rateSource)) safeImport.rateSource = imported.data.rateSource;
-                chrome.storage.local.set(safeImport, function() {
-                    sendResponse({ success: true });
-                });
-                return true;
-            } catch (e) {
-                sendResponse({ success: false, error: e.message });
-                return false;
-            }
         }
 
         if (message.action === 'requestOptionalPermission') {
@@ -790,6 +731,12 @@ if (typeof importScripts === 'function') {
             chrome.storage.local.set({ fillHistory: history });
             log('Operation logged for ' + data.site);
         });
+    }
+
+    // RFC 4180: a cell with a comma, a quote or a line break is quoted, quotes inside are doubled.
+    function csvCell(value) {
+        const text = String(value);
+        return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
     }
 
     function maskWords(value) {

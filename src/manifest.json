@@ -1,32 +1,31 @@
 {
   "manifest_version": 3,
   "name": "Passport AutoFill (Multi-Operator)",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Auto-fill passport data for travel B2B sites (PDF Drag&Drop, OCR, Templates)",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "permissions": ["activeTab", "storage", "scripting", "alarms", "notifications", "webNavigation"],
   "host_permissions": [
-    "*://*.fstravel.asia/*",
-    "*://*.fstravel.com/*",
-    "*://*.fstravel.kz/*",
-    "*://*.fstravel.by/*",
-    "*://*.kompastour.kz/*",
-    "*://*.kompastour.com/*",
-    "*://*.kazunion.com/*",
-    "*://*.joinup.kz/*",
-    "*://*.anextour.kz/*",
-    "*://*.selfietravel.kz/*",
-    "*://*.pegast.asia/*",
-    "*://*.sanat.kz/*",
-    "*://*.abktourism.kz/*",
+    "https://*.fstravel.asia/*",
+    "https://*.fstravel.com/*",
+    "https://*.fstravel.kz/*",
+    "https://*.fstravel.by/*",
+    "https://*.kompastour.kz/*",
+    "https://*.kompastour.com/*",
+    "https://*.kazunion.com/*",
+    "https://*.joinup.kz/*",
+    "https://*.anextour.kz/*",
+    "https://*.selfietravel.kz/*",
+    "https://*.pegast.asia/*",
+    "https://*.sanat.kz/*",
+    "https://*.abktourism.kz/*",
     "https://nationalbank.kz/*",
-    "file://*/*",
     "https://api.github.com/*"
   ],
   "optional_permissions": [
-    "*://*/*"
+    "https://*/*"
   ],
   "browser_specific_settings": {
     "gecko": {
@@ -39,37 +38,30 @@
     "default_icon": "icons/icon.png"
   },
   "background": {
-    "scripts": ["lib/pdf.min.js", "lib/utils.js", "i18n.js", "passport-parser.js", "lib/tesseract.min.js", "lib/document-reader.js", "background.js"]
+    "scripts": ["lib/utils.js", "i18n.js", "passport-parser.js", "background.js"]
   },
   "content_scripts": [
     {
       "matches": [
-        "*://*.fstravel.asia/*",
-        "*://*.fstravel.com/*",
-        "*://*.fstravel.kz/*",
-        "*://*.fstravel.by/*",
-        "*://*.kompastour.kz/*",
-        "*://*.kompastour.com/*",
-        "*://*.kazunion.com/*",
-        "*://*.joinup.kz/*",
-        "*://*.anextour.kz/*",
-        "*://*.selfietravel.kz/*",
-        "*://*.pegast.asia/*",
-        "*://*.sanat.kz/*",
-        "*://*.abktourism.kz/*",
-        "file://*/*"
+        "https://*.fstravel.asia/*",
+        "https://*.fstravel.com/*",
+        "https://*.fstravel.kz/*",
+        "https://*.fstravel.by/*",
+        "https://*.kompastour.kz/*",
+        "https://*.kompastour.com/*",
+        "https://*.kazunion.com/*",
+        "https://*.joinup.kz/*",
+        "https://*.anextour.kz/*",
+        "https://*.selfietravel.kz/*",
+        "https://*.pegast.asia/*",
+        "https://*.sanat.kz/*",
+        "https://*.abktourism.kz/*"
       ],
-      "js": ["lib/pdf.min.js", "lib/pdf.worker.min.js", "lib/utils.js", "i18n.js", "passport-parser.js", "lib/tesseract.min.js", "lib/document-reader.js", "content.js"],
+      "js": ["lib/utils.js", "i18n.js", "passport-parser.js", "content.js"],
       "css": ["style.css"],
       "run_at": "document_idle",
       "all_frames": true,
       "match_about_blank": true
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": ["lib/pdf.worker.min.js", "lib/tesseract.min.js", "lib/tesseract/*", "lib/tesseract/lang/*", "icons/icon.png"],
-      "matches": ["<all_urls>"]
     }
   ],
   "commands": {

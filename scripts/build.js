@@ -4,6 +4,8 @@ const path = require('path');
 const SRC = path.join(__dirname, '..', 'src');
 const DIST = path.join(__dirname, '..', 'dist');
 
+const LICENSE = path.join(__dirname, '..', 'LICENSE'); // GPL-3.0: the text goes with every package
+
 const FILES = [
     'background.js', 'content.js', 'passport-parser.js', 'i18n.js',
     'popup.html', 'popup.js', 'style.css',
@@ -11,6 +13,8 @@ const FILES = [
     'lib/tesseract.min.js.LICENSE.txt', 'lib/tesseract', 'lib/document-reader.js',
     'icons/icon.png', 'icons/icon16.png', 'icons/icon48.png'
 ];
+// Chrome reads documents in an offscreen document; Firefox does it in its background page.
+const CHROME_FILES = ['offscreen.html', 'offscreen.js'];
 
 function copyFile(src, dest) {
     if (fs.statSync(src).isDirectory()) {
@@ -24,11 +28,14 @@ function copyFile(src, dest) {
 
 function buildChrome() {
     const out = path.join(DIST, 'chrome');
-    if (!fs.existsSync(out)) fs.mkdirSync(out, { recursive: true });
+    fs.rmSync(out, { recursive: true, force: true });
+    fs.mkdirSync(out, { recursive: true });
 
     const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
     delete manifest.browser_specific_settings;
     manifest.background = { service_worker: 'background.js' };
+    manifest.permissions.push('offscreen');
+    manifest.minimum_chrome_version = '116'; // chrome.runtime.getContexts
     if (manifest.optional_permissions) {
         manifest.optional_host_permissions = manifest.optional_permissions;
         delete manifest.optional_permissions;
@@ -39,35 +46,22 @@ function buildChrome() {
         JSON.stringify(manifest, null, 2)
     );
 
-    FILES.forEach(f => {
+    FILES.concat(CHROME_FILES).forEach(f => {
         const src = path.join(SRC, f);
         if (fs.existsSync(src)) copyFile(src, path.join(out, f));
     });
+    fs.copyFileSync(LICENSE, path.join(out, 'LICENSE'));
 
     console.log('Chrome build: ' + out);
 }
 
 function buildFirefox() {
     const out = path.join(DIST, 'firefox');
-    if (!fs.existsSync(out)) fs.mkdirSync(out, { recursive: true });
+    fs.rmSync(out, { recursive: true, force: true });
+    fs.mkdirSync(out, { recursive: true });
 
+    // src/manifest.json is already in the Firefox shape (background.scripts, optional_permissions, gecko id).
     const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
-
-    if (manifest.background && manifest.background.service_worker) {
-        delete manifest.background.service_worker;
-    }
-    manifest.background = { scripts: ['lib/pdf.min.js', 'lib/utils.js', 'i18n.js', 'passport-parser.js', 'lib/tesseract.min.js', 'lib/document-reader.js', 'background.js'] };
-    if (manifest.optional_host_permissions) delete manifest.optional_host_permissions;
-
-    // 4. web_accessible_resources — Firefox uses different format
-    // MV3 format with matches works in Firefox 109+
-    // Keep as is
-
-    // 5. browser_specific_settings already in manifest — keep it
-    // gecko id and strict_min_version
-
-    // 6. Commands work in Firefox
-    // Keep commands
 
     fs.writeFileSync(
         path.join(out, 'manifest.json'),
@@ -78,13 +72,7 @@ function buildFirefox() {
         const src = path.join(SRC, f);
         if (fs.existsSync(src)) copyFile(src, path.join(out, f));
     });
-
-    // Firefox needs background scripts loaded in order — create a loader
-    const loader = `// Firefox background script loader
-// Firefox MV3 uses background.scripts instead of service_worker
-// Load order: utils -> i18n -> passport-parser -> background
-`;
-    fs.writeFileSync(path.join(out, 'background-loader.js'), loader);
+    fs.copyFileSync(LICENSE, path.join(out, 'LICENSE'));
 
     console.log('Firefox build: ' + out);
 }

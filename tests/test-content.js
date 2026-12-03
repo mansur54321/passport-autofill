@@ -116,7 +116,7 @@ context.Utils.sleep = function() {
     assert(await api.fillIdentityDocumentWithRetry('1', null, 'passport', 1), 'single real passport option is selectable');
 
     assert(!fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes("document.addEventListener(eventName"), 'extension does not block every page drop');
-    assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
+    assert(fs.readFileSync(path.join(SRC, 'lib/document-reader.js'), 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
     assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('parsedData.isValid && !parsedData.ocrUsed'), 'OCR results always require preview');
     assert(typeof api.validateTouristField === 'function', 'manual tourist field validator is public for behavior tests');
     assert(api.validateTouristField('LASTNAME_LNAME', 'ИВАНОВ', {}), 'manual Latin surname rejects Cyrillic');
@@ -131,6 +131,9 @@ context.Utils.sleep = function() {
     assert(api.validateTouristField('PGIVEN', '01.01.2099', {}), 'manual issue date rejects future date');
     assert(api.validateTouristField('INN', '999999999999', {}), 'manual IIN rejects invalid checksum');
     assert(!api.validateTouristField('INN', '900115499990', {}), 'manual IIN accepts valid checksum');
+    assert(api.validateTouristField('INN', '900115499990', { birthDate: '16.01.1990' }).level === 'warning', 'manual IIN warns when the birth date differs');
+    assert(api.validateTouristField('INN', '900115499990', { gender: '1' }).level === 'warning', 'manual IIN warns when the gender differs');
+    assert(!api.validateTouristField('INN', '900115499990', { birthDate: '15.01.1990', gender: '0' }), 'manual IIN accepts its own birth date and gender');
     assert(api.validateTouristField('EMAIL', 'bad@', {}), 'manual email rejects invalid address');
     assert(api.validateTouristField('MOBILE', '123', {}), 'manual phone rejects short number');
     assert(api.validateTouristField('IDENTITY_DOCUMENT', '9', { optionText: 'Иные документы' }), 'manual document type flags Other documents');
@@ -177,9 +180,35 @@ context.Utils.sleep = function() {
     const previewModal = fakeModal(previewElements);
     assert(typeof api.addModalInputListeners === 'function', 'preview edit validation is exposed for DOM behavior tests');
     api.addModalInputListeners(previewModal, previewData);
-    previewElements['#preview-iin'].value = '900115499990';
+    previewElements['#preview-iin'].value = '900115300003';
     previewModal.dispatch('input', previewElements['#preview-iin']);
     assert(previewElements['.fs-btn-fill'].disabled === false, 'correcting preview data enables Fill');
+    const summary = previewElements['.fs-validation-summary'];
+    const summaryIs = (element, level, text) => element.className === 'fs-validation-summary ' + level && element.textContent === text;
+    assert(summaryIs(summary, 'success', 'Data looks good'), 'clean confident data looks good');
+    previewElements['#preview-iin'].value = '900115499990';
+    previewModal.dispatch('input', previewElements['#preview-iin']);
+    assert(summaryIs(summary, 'warning', 'iin: Does not match gender') && previewElements['#preview-iin'].className === 'warning' &&
+        previewElements['.fs-btn-fill'].disabled === false, 'IIN of the other gender is a warning that leaves Fill enabled');
+    previewElements['#preview-iin'].value = '900115300003';
+    for (const [label, extra] of [['OCR', { ocrUsed: true }], ['uncertain names', { requiresReview: true }],
+        ['extraction warning', { warnings: ['IIN not found'] }], ['extraction error', { errors: ['MRZ check digit validation failed'] }]]) {
+        const elements = { ...previewElements, '.fs-validation-summary': fakeElement(''), '.fs-btn-fill': { disabled: true } };
+        const modal = fakeModal(elements);
+        api.addModalInputListeners(modal, { ...previewData, ...extra });
+        modal.dispatch('input', elements['#preview-iin']);
+        assert(summaryIs(elements['.fs-validation-summary'], 'warning', 'Verify every field against the document') && elements['.fs-btn-fill'].disabled === false,
+            label + ' never reads as "looks good"');
+    }
+    const inTwoMonths = new Date(Date.now() + 60 * 86400000);
+    previewElements['#preview-valid'].value = String(inTwoMonths.getDate()).padStart(2, '0') + '.' + String(inTwoMonths.getMonth() + 1).padStart(2, '0') + '.' + inTwoMonths.getFullYear();
+    previewModal.dispatch('input', previewElements['#preview-valid']);
+    assert(summaryIs(summary, 'warning', 'validDate: Less than 6 months remaining'), 'a field warning is shown instead of "looks good"');
+    previewElements['#preview-valid'].value = previewData.validDate;
+    previewElements['#preview-surname'].value = '';
+    previewModal.dispatch('input', previewElements['#preview-surname']);
+    assert(summaryIs(summary, 'error', 'surname: Required field') && previewElements['.fs-btn-fill'].disabled === true, 'errors still block Fill');
+    previewElements['#preview-surname'].value = previewData.surname;
 
     const genderData = { ...previewData, iin: '900115499990', gender: '' };
     const genderElements = {
@@ -247,39 +276,113 @@ context.Utils.sleep = function() {
         });
     };
     document.body.appendChild = function(element) { renderedModal = element; };
-    context.navigator.userAgent = 'Firefox';
-    context.Blob = Blob;
     context.FileReader = class {
-        readAsArrayBuffer() {
-            this.result = new ArrayBuffer(1);
+        readAsDataURL() {
+            this.result = 'data:application/pdf;base64,AA==';
             this.onload();
         }
     };
+    const sentToExtension = [];
     context.chrome.runtime.sendMessage = function(message, callback) {
+        sentToExtension.push(message);
+        if (message.action === 'prepareParser') callback({ target: 'offscreen' });
         if (message.action === 'parseDocument') callback({ records: [{ ...parsedOcrData, ocrUsed: true }], pageCount: 1, skippedPages: 0 });
     };
     context.chrome.storage.local.get = function(keys, callback) {
         callback({ defaultEmail: '', defaultPhone: '', autoFill: false });
     };
-    context.Tesseract = {
-        PSM: { SINGLE_BLOCK: 6 },
-        async createWorker() {
-            return {
-                async setParameters() {},
-                async recognize() { return { data: { text: 'OCR RESULT LONG ENOUGH FOR PARSING' } }; },
-                async terminate() {}
-            };
-        }
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, null);
+    assert(renderedModal && renderedModal.innerHTML.includes('OCR Warning'), 'scanned PDF shows OCR warning before fill');
+    assert(JSON.stringify(sentToExtension) === JSON.stringify([{ action: 'prepareParser' },
+        { target: 'offscreen', action: 'parseDocument', name: 'scan.pdf', type: 'application/pdf', data: 'AA==' }]),
+        'page hands the file to the parser document as base64 and reads nothing itself');
+
+    renderedModal = null;
+    let zoneStatus = '';
+    const zone = fakeElement('');
+    zone.querySelector = function() { return { style: {}, set innerText(value) { zoneStatus = value; }, get innerText() { return zoneStatus; } }; };
+    context.chrome.runtime.sendMessage = function(message, callback) {
+        callback(message.action === 'prepareParser' ? { error: 'Document parser is unavailable' } : {});
     };
-    context.PassportParser.parse = function() { return { ...parsedOcrData }; };
-    await api.handlePdf({ size: 1, type: 'application/pdf' }, 0, null);
-    assert(renderedModal && renderedModal.innerHTML.includes('OCR Warning'), 'Firefox scanned PDF shows OCR warning before fill');
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, zone);
+    assert(!renderedModal && zoneStatus === 'Document parser is unavailable', 'parser start failure is shown in the drop zone');
+    context.chrome.runtime.sendMessage = function(message, callback) {
+        callback(message.action === 'prepareParser' ? { target: 'background' } : { error: 'No document data found' });
+    };
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, zone);
+    assert(!renderedModal && zoneStatus === 'No document data found', 'parser error text reaches the drop zone');
+    await api.handlePdf({ size: 26 * 1024 * 1024, name: 'huge.pdf', type: 'application/pdf' }, 0, zone);
+    assert(zoneStatus === 'File is too large (25 MB max)', 'oversized file is refused before it is read');
 
     console.log('Content tests passed: ' + passed);
 })().catch(function(error) {
     console.error(error);
     process.exitCode = 1;
 });
+
+// Autologin: every case gets a fresh login page and the real address matching.
+const realUtils = new Function('self', fs.readFileSync(path.join(SRC, 'lib/utils.js'), 'utf8') + '\nreturn self.Utils;')({});
+function loginPage(href, stored, options = {}) {
+    const input = () => ({ value: '', offsetParent: {}, dispatchEvent() {}, closest: () => null });
+    const fields = { '#login, input[name="login"]': input(), '#password, input[type="password"]': input() };
+    const logon = { offsetParent: {}, querySelector: selector => fields[selector] || null };
+    const page = {
+        readyState: 'loading', body: { appendChild() {} }, addEventListener() {}, querySelectorAll: () => [],
+        getElementById: id => options.modal && id === 'logonContainer' ? logon : null,
+        querySelector: selector => !options.modal && fields[selector] || null
+    };
+    const storage = structuredClone(stored);
+    const url = new URL(href);
+    const runtime = { ...context.chrome.runtime };
+    const sandbox = { ...context, document: page, URL, console: { ...console, log() {} },
+        window: { location: { hostname: url.hostname, href, pathname: url.pathname, protocol: url.protocol } },
+        chrome: { runtime, storage: { local: {
+            get(keys, callback) { callback(structuredClone(storage)); },
+            set(values, callback) {
+                if (options.storageFails) runtime.lastError = { message: 'Storage quota exceeded' };
+                else Object.assign(storage, structuredClone(values));
+                if (callback) callback();
+                runtime.lastError = null;
+            }
+        } } },
+        Utils: { ...context.Utils, $(selector, root) { return (root || page).querySelector(selector); }, operatorSourceForUrl: realUtils.operatorSourceForUrl }
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8'), sandbox);
+    sandbox.window.PassportAutoFill[options.timeout ? 'checkSessionTimeoutLogin' : 'tryAutoLogin']();
+    return { entered: fields['#login, input[name="login"]'].value + '/' + fields['#password, input[type="password"]'].value, storage };
+}
+const account = { operatorCreds: { joinup: [{ login: 'agent', password: 'synthetic' }] } };
+const minutesAgo = minutes => ({ ...account, autoLoginAt: { joinup: Date.now() - minutes * 60000 } });
+let attempt = loginPage('https://online.joinup.kz/login', account);
+assert(attempt.entered === 'agent/synthetic', 'saved account is entered on the operator login page');
+assert(Math.abs(Date.now() - (attempt.storage.autoLoginAt || {}).joinup) < 5000, 'the automatic login is remembered');
+assert(loginPage('http://online.joinup.kz/login', account).entered === '/', 'no password is entered over http');
+for (const href of ['https://online.joinup.kz.evil.test/login', 'https://notjoinup.kz/login', 'https://joinup.example.com/login', 'https://online.kazunion.com/login']) {
+    attempt = loginPage(href, account);
+    assert(attempt.entered === '/' && !attempt.storage.autoLoginAt, 'no JoinUp password is entered at ' + href);
+}
+for (const pattern of ['https://*.example.com/*', '*://*.example.com/*']) {
+    const added = { ...account, customDomains: [{ pattern, siteId: 'joinup' }] };
+    assert(loginPage('https://b2b.example.com/login', added).entered === 'agent/synthetic', 'address added by the user for JoinUp gets its account: ' + pattern);
+    assert(loginPage('http://b2b.example.com/login', added).entered === '/', 'but not over http: ' + pattern);
+    assert(loginPage('https://b2b.example.org/login', added).entered === '/', 'and not at another address: ' + pattern);
+}
+const recent = minutesAgo(1);
+attempt = loginPage('https://online.joinup.kz/login', recent);
+assert(attempt.entered === '/' && attempt.storage.autoLoginAt.joinup === recent.autoLoginAt.joinup, 'a login form that comes back within five minutes is not submitted again');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(-1)).entered === '/', 'a clock set back a little does not unlock the repeat');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(-60)).entered === 'agent/synthetic', 'a clock set back a lot does not switch the login off for good');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(6)).entered === 'agent/synthetic', 'after five minutes the account is entered again');
+attempt = loginPage('https://online.joinup.kz/login', { ...account, autoLoginAt: { kazunion: 1 } });
+assert(attempt.entered === 'agent/synthetic' && attempt.storage.autoLoginAt.kazunion === 1, 'the pause is kept per operator');
+assert(loginPage('https://online.joinup.kz/login', account, { storageFails: true }).entered === '/', 'no login that cannot be remembered');
+for (const timeout of [false, true]) {
+    assert(loginPage('https://online.joinup.kz/bron', account, { modal: true, timeout }).entered === 'agent/synthetic', 'session window gets the saved account');
+    assert(loginPage('https://online.joinup.kz/bron', minutesAgo(1), { modal: true, timeout }).entered === '/', 'session window that comes back is not submitted again');
+    assert(loginPage('http://online.joinup.kz/bron', account, { modal: true, timeout }).entered === '/', 'session window over http gets no password');
+}
 
 function fakeElement(value) {
     return {

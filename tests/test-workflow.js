@@ -18,6 +18,9 @@ function bootstrap() {
             sendMessage(message, callback) {
                 messages.push(message);
                 if (message.action === 'saveOperatorRates') chrome.storage.local.set({ currencyRates: message.rates, operatorRates: { ...storage.operatorRates, [message.rates.source]: message.rates } });
+                // Stands in for the extension's parser document: the real reader behind the real message shape.
+                if (message.action === 'prepareParser') return callback({ target: 'offscreen' });
+                if (message.action === 'parseDocument') return void DocumentReader.readEncoded(message, { pdfjs: pdfjsLib }).then(callback, error => callback({ error: error.message }));
                 if (callback) callback({});
             },
             onMessage: { addListener(fn) { window.messageListener = fn; } }
@@ -87,9 +90,55 @@ async function scenario() {
         field('BORN').dispatchEvent(new Event('change', { bubbles: true }));
         check(!field('PGIVEN').hasAttribute('aria-invalid'), 'changing related date clears stale manual error');
         check(!api.validateTouristField('INN', '', { nationalityOption: { text: 'Украина', value: '7' } }), 'Ukraine ID7 never requires KZ IIN');
+        // An IIN typed into the form is compared with the birth date and gender next to it.
+        const iinHint = () => field('INN').nextElementSibling.classList.contains('fs-live-validation') ? field('INN').nextElementSibling.textContent : '';
+        const type = (key, value, event) => { field(key).value = value; field(key).dispatchEvent(new Event(event, { bubbles: true })); };
+        type('INN', '740812400004', 'input');
+        check(iinHint() === 'Does not match birth date', 'typed IIN that disagrees with the birth date gets a warning');
+        check(!field('INN').hasAttribute('aria-invalid'), 'the IIN warning does not mark the field invalid');
+        type('BORN', '12.08.1974', 'change');
+        check(iinHint() === '', 'correcting the birth date clears the IIN warning');
+        check(field('PGIVEN').nextElementSibling?.textContent === 'Issue date cannot be before birth date', 'the issue date keeps its own message meanwhile');
+        type('MALE', '1', 'change');
+        check(iinHint() === 'Does not match gender', 'changing the gender brings the IIN warning back');
+        type('MALE', '0', 'change');
+        check(iinHint() === '', 'matching gender clears the IIN warning');
+        type('INN', '', 'input');
+        type('BORN', '01.01.1960', 'change');
         field('PNUMBER').value = 'UNCHANGED';
         check(await api.fillFromTemplate({ ...template, nationality: 'JPN' }, '1', null) === false, 'missing nationality aborts');
         check(field('PNUMBER').value === 'UNCHANGED', 'failed nationality leaves person fields untouched');
+
+        // Tourist 2: fields a document may lack, over several fills, and the check after a fill.
+        const zone2 = document.querySelectorAll('.fs-passport-dropzone')[1];
+        const status2 = () => zone2.querySelector('.fs-status-text').innerText;
+        for (const key of ['PGIVEN', 'MOBILE']) field(key, 2).classList.remove('required');
+        const complete = { ...template, authority: 'MIA', email: 'first@example.com' };
+        const bare = { ...template, number: 'N11223344', issueDate: '', authority: '', phone: '', email: '' };
+        const optional = ['PGIVEN', 'PGIVENORG', 'MOBILE', 'EMAIL'];
+        check(await api.fillFromTemplate(complete, '2', zone2) === true && field('PGIVENORG', 2).value === 'MIA' && field('EMAIL', 2).value === complete.email, 'issuing authority and email filled');
+        check(await api.fillFromTemplate(bare, '2', zone2) === true && optional.every(key => field(key, 2).value === ''), 'document without issue data removes what the previous document filled');
+        const typed = { PGIVEN: '05.05.2020', PGIVENORG: 'TYPED', MOBILE: '+77025550000', EMAIL: 'agent@example.com' };
+        for (const key of optional) field(key, 2).value = typed[key];
+        check(await api.fillFromTemplate(bare, '2', zone2) === true && optional.every(key => field(key, 2).value === typed[key]), 'fields typed by the agent survive a document without those values');
+        // The page rewrites a field after the extension wrote it; the fill must not report success.
+        const rewritten = async (name, key, event, rewrite) => {
+            field('MALE', 2).value = '1';
+            const listener = () => rewrite();
+            field(key, 2).addEventListener(event, listener);
+            const filled = await api.fillFromTemplate(complete, '2', zone2);
+            field(key, 2).removeEventListener(event, listener);
+            check(filled === false && status2() === 'Form changed; check fields before booking', name);
+        };
+        await rewritten('rewritten IIN is reported', 'INN', 'blur', () => { field('INN', 2).value = '000'; });
+        await rewritten('rewritten issue date is reported', 'PGIVEN', 'blur', () => { field('PGIVEN', 2).value = '2022-04-16'; });
+        await rewritten('changed passenger title is reported', 'PVALID', 'blur', () => { field('HUMAN', 2).value = 'MR'; });
+        await rewritten('reverted gender is reported', 'MALE', 'change', () => queueMicrotask(() => { field('MALE', 2).value = '1'; }));
+        check(await api.fillFromTemplate(complete, '2', zone2) === true && status2() === 'Done!', 'same data fills once the page leaves the fields alone');
+        field('MALE', 2).innerHTML = '<option value="1">M</option>';
+        check(await api.fillFromTemplate(complete, '2', zone2) === false && status2() === 'Gender not available', 'missing gender option is reported');
+        field('MALE', 2).innerHTML = '<option value="1">M</option><option value="0">F</option>';
+        for (const key of ['PGIVEN', 'MOBILE']) field(key, 2).classList.add('required');
         await api.fillFromTemplate({ ...template, gender: '' }, '1', null);
         const unrelated = await new Promise(resolve => messageListener({ action: 'fillTemplate', template: { ...template, nationality: 'JPN' } }, {}, resolve));
         check(!unrelated.success && !unrelated.pendingPreview, 'old preview is not attributed to an unrelated failed template');
@@ -104,20 +153,10 @@ async function scenario() {
         const response = await new Promise(resolve => messageListener({ action: 'fillTemplate', template }, {}, resolve));
         check(response.success === false, 'message waits for rejected document selection');
         field('IDENTITY_DOCUMENT').innerHTML = '<option value="p">Заграничный паспорт</option>';
-        await api.handlePdf(new File(['scan'], 'one.pdf', { type: 'application/pdf' }), '1', null);
-        check(document.querySelector('#fs-preview-modal .fs-ocr-warning'), 'single scanned PDF requires preview even with autoFill on');
-        document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
-        const currentUserAgent = navigator.userAgent;
-        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Firefox' });
-        const send = chrome.runtime.sendMessage;
-        chrome.runtime.sendMessage = (message, callback) => message.action === 'parseDocument'
-            ? DocumentReader.read(new Blob([message.data], { type: 'application/pdf' }), { pdfjs: pdfjsLib }).then(callback) : send(message, callback);
         field('PNUMBER').value = 'DO-NOT-FILL';
-        await api.handlePdf(new File(['scan'], 'firefox.pdf', { type: 'application/pdf' }), '1', null);
-        check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'valid Firefox OCR data never bypasses review with autoFill on');
+        await api.handlePdf(new File(['scan'], 'one.pdf', { type: 'application/pdf' }), '1', null);
+        check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'valid OCR data never bypasses review with autoFill on');
         document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
-        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: currentUserAgent });
-        chrome.runtime.sendMessage = send;
         window.pdfText = 'PASSPORT\nIIN\nN12345678\nERIKSSON\nANNA\n900115499990\nKAZ\n20.06.2023\n19.06.2033';
         await api.handlePdf(new File(['text'], 'uncertain.pdf', { type: 'application/pdf' }), '1', null);
         check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'uncertain printed names never auto-fill');
@@ -162,6 +201,12 @@ async function scenario() {
         document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
         await pause(300);
         check(field('PNUMBER', 2).value === 'GROUP-TWO', 'cancelling individual review stops remaining group fills');
+        scanCalls = 0;
+        zone2.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+        await until(() => scanCalls === 2 && document.querySelector('.fs-group-row'));
+        const targets = Array.from(document.querySelectorAll('.fs-group-row'), row => row.textContent.match(/→ Tourist (\S+)/)?.[1]);
+        check(targets.join() === '2,-' && document.querySelector('#fs-preview-modal h3').textContent.includes('2 documents → 1 tourists'), 'files dropped on tourist 2 start from tourist 2');
+        document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
         document.querySelector('.CLAIMPRICE').textContent = '1200 USD';
         await pause(800);
         check(document.querySelector('#fs-price-widget .current-price').textContent.includes('1200'), 'monitor updates after DOM price change');
@@ -169,6 +214,16 @@ async function scenario() {
         chrome.storage.local.set({ currencyRates: { ...storage.currencyRates, USD: 700, EUR: 800, RUB: 7 } });
         await pause(400);
         check(document.querySelector('.CLAIMPRICE .fs-price-kzt').textContent.includes('840 000'), 'inline converter reacts to rate update');
+        // A price element appears inside the one already converted, with its thousands grouped by a comma.
+        const claim = document.querySelector('.CLAIMPRICE');
+        const amount = Object.assign(document.createElement('span'), { className: 'amount_money', textContent: '1,200 USD' });
+        claim.firstChild.textContent = 'Total: ';
+        claim.insertBefore(amount, claim.querySelector('.fs-price-kzt'));
+        await pause(800);
+        check(claim.querySelectorAll('.fs-price-kzt').length === 1 && !!amount.querySelector('.fs-price-kzt'), 'nested price elements show one conversion');
+        check(amount.querySelector('.fs-price-kzt').textContent.includes('840 000') && document.querySelector('#fs-price-widget .current-price').textContent === '1200 USD', '1,200 USD is twelve hundred');
+        claim.textContent = '1200 USD';
+        await pause(800);
         storage.priceCompare = {
             Fstravel: { price: 1000, currency: 'EUR', timestamp: Date.now() },
             Kompastour: { price: 1100, currency: 'USD', timestamp: Date.now() }
@@ -215,7 +270,7 @@ server.listen(0, '127.0.0.1', () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'passport-workflow-'));
     const child = spawn(process.env.PASSPORT_CHROMIUM || 'chromium', [
         '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions',
-        '--user-data-dir=' + profile, '--dump-dom', '--virtual-time-budget=30000',
+        '--user-data-dir=' + profile, '--dump-dom', '--virtual-time-budget=60000',
         `http://127.0.0.1:${server.address().port}/bron`
     ]);
     let output = '';

@@ -83,25 +83,21 @@ const PassportParser = (function() {
         return /^P[A-Z<][A-Z0-9<]{42}$/.test(line);
     }
 
+    // The lines that carry check digits are looked up on their own: OCR often garbles the
+    // names line of a document whose data line it reads correctly.
     function parseMRZ(text) {
-        const lines = text.split('\n').map(l => l.trim().toUpperCase()).filter(Boolean);
+        const raw = text.split('\n').map(l => l.trim()).filter(Boolean);
+        const lines = raw.map(line => line.toUpperCase());
+        const compact = lines.map(line => line.replace(/\s+/g, ''));
+        const namesLine = index => (raw[index] || '').replace(/\s+/g, ''); // keeps its case for parseNames
+        const printed = new Set(lines.filter(line => !line.includes('<')).join(' ').match(/\b[A-Z]{2,}\b/g) || []);
         let sawCandidate = false;
 
         for (let i = 0; i < lines.length; i++) {
-            if (isTD1Line(lines[i])) {
-                sawCandidate = true;
-                if (lines[i + 1] && lines[i + 1].length === 30 && lines[i + 2] && lines[i + 2].length === 30) {
-                    const parsed = parseTD1(lines[i], lines[i + 1], lines[i + 2]);
-                    if (parsed) return parsed;
-                }
-            }
-            if (isTD3Line(lines[i]) || lines[i].startsWith('P<')) {
-                sawCandidate = true;
-                if (lines[i].length === 44 && lines[i + 1] && lines[i + 1].length === 44) {
-                    const parsed = parseTD3(lines[i], lines[i + 1]);
-                    if (parsed) return parsed;
-                }
-            }
+            const parsed = parseTD1(compact[i], compact[i + 1] || '', namesLine(i + 2), printed) ||
+                parseTD3(namesLine(i - 1), compact[i], printed);
+            if (parsed) return parsed;
+            if (isTD1Line(lines[i]) || isTD3Line(lines[i]) || lines[i].startsWith('P<')) sawCandidate = true;
         }
 
         if (sawCandidate) return null;
@@ -131,12 +127,31 @@ const PassportParser = (function() {
         return String(sum % 10);
     }
 
-    function parseNames(value) {
-        const parts = value.split('<<');
-        return {
-            surname: (parts[0] || '').replace(/<+/g, ' ').trim(),
-            name: (parts[1] || '').replace(/<+/g, ' ').trim()
-        };
+    // The names zone has no check digit, and OCR reads its '<' filler as letters: lowercase ones
+    // (the zone itself has none) or K and L. printed: words of the visual zone, which show
+    // where a name ends and misread filler begins.
+    function parseNames(rawZone, length, printed) {
+        const zone = /[A-Z]/.test(rawZone) ? rawZone.replace(/[a-z]/g, '<') : rawZone.toUpperCase();
+        const parts = zone.split('<<');
+        if (parts.length < 2) return { surname: '', name: '', uncertain: true };
+        const surname = parts[0].replace(/<+/g, ' ').trim();
+        const given = [];
+        let uncertain = zone !== rawZone.toUpperCase() || zone.length !== length || !/^[A-Z<]+$/.test(zone) || /[^<]/.test(parts.slice(2).join(''));
+        for (const token of parts[1].split('<').filter(Boolean)) {
+            const prefixes = Array.from({ length: Math.max(0, token.length - 3) }, (_, index) => token.slice(0, token.length - 1 - index));
+            const stem = token.replace(/[KL]+$/, '');
+            const name = !/^[A-Z]+$/.test(token) ? '' : printed.has(token) ? token :
+                prefixes.find(prefix => printed.has(prefix) && !BLACKLIST_WORDS.includes(prefix)) ??
+                (token.length - stem.length > 2 || (!stem && given.length) ? stem : token);
+            if (name) given.push(name);
+            if (name !== token) {
+                uncertain = true;
+                break;
+            }
+        }
+        // Without given names the separator was probably misread and the surname holds both.
+        const readable = /^[A-Z ]+$/.test(surname) && given.length > 0;
+        return { surname: readable ? surname : '', name: given.join(' '), uncertain: uncertain || !readable };
     }
 
     function parseSex(value) {
@@ -157,27 +172,35 @@ const PassportParser = (function() {
             const names = values.filter(value => /^[A-Z]{2,}(?:[ '-][A-Z]{2,})*$/.test(value) && !value.split(' ').some(word => BLACKLIST_WORDS.includes(word)));
             if (names.length) result[field] = names[names.length - 1];
         }
+        // Labels printed side by side put both values on one line, surname first.
+        if (result.surname && result.surname === result.name && result.surname.includes(' ')) {
+            const words = result.surname.split(' ');
+            result.surname = words[0];
+            result.name = words.slice(1).join(' ');
+        }
         return result;
     }
 
-    function parseTD1(line1, line2, line3) {
-        if (mrzCheckDigit(line1.slice(5, 14)) !== line1[14] ||
+    function parseTD1(line1, line2, line3, printed) {
+        if (!isTD1Line(line1) || !/^[A-Z0-9<]{30}$/.test(line2) ||
+            mrzCheckDigit(line1.slice(5, 14)) !== line1[14] ||
             mrzCheckDigit(line2.slice(0, 6)) !== line2[6] ||
             mrzCheckDigit(line2.slice(8, 14)) !== line2[14] ||
             mrzCheckDigit(line1.slice(5, 30) + line2.slice(0, 7) + line2.slice(8, 15) + line2.slice(18, 29)) !== line2[29]) {
             return null;
         }
 
-        const names = parseNames(line3);
+        const names = parseNames(line3, 30, printed);
         const birthDate = formatMRZDate(line2.slice(0, 6), 'birth');
         const validDate = formatMRZDate(line2.slice(8, 14), 'expiry');
         const nationality = line2.slice(15, 18).replace(/</g, '');
         const iin = nationality === 'KAZ' ? parseIIN(line1.slice(15, 30)) : '';
-        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+        if (!birthDate || !validDate) return null;
 
         return {
             surname: names.surname,
             name: names.name,
+            ...(names.uncertain ? { namesUncertain: true } : {}),
             number: line1.slice(5, 14).replace(/<+$/, ''),
             documentType: 'identity',
             nationality: nationality === 'D' ? 'DEU' : nationality,
@@ -188,8 +211,9 @@ const PassportParser = (function() {
         };
     }
 
-    function parseTD3(line1, line2) {
-        if (mrzCheckDigit(line2.slice(0, 9)) !== line2[9] ||
+    function parseTD3(line1, line2, printed) {
+        if (!/^[A-Z0-9<]{44}$/.test(line2) ||
+            mrzCheckDigit(line2.slice(0, 9)) !== line2[9] ||
             mrzCheckDigit(line2.slice(13, 19)) !== line2[19] ||
             mrzCheckDigit(line2.slice(21, 27)) !== line2[27] ||
             (mrzCheckDigit(line2.slice(28, 42)) !== line2[42] && !(line2.slice(28, 42) === '<'.repeat(14) && line2[42] === '<')) ||
@@ -197,16 +221,17 @@ const PassportParser = (function() {
             return null;
         }
 
-        const names = parseNames(line1.slice(5));
+        const names = parseNames(/^P[A-Z<]/i.test(line1) ? line1.slice(5) : '', 39, printed);
         const birthDate = formatMRZDate(line2.slice(13, 19), 'birth');
         const validDate = formatMRZDate(line2.slice(21, 27), 'expiry');
         const nationality = line2.slice(10, 13).replace(/</g, '');
         const iin = nationality === 'KAZ' ? parseIIN(line2.slice(28, 42)) : '';
-        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+        if (!birthDate || !validDate) return null;
 
         return {
             surname: names.surname,
             name: names.name,
+            ...(names.uncertain ? { namesUncertain: true } : {}),
             number: line2.slice(0, 9).replace(/<+$/, ''),
             documentType: 'passport',
             nationality: nationality === 'D' ? 'DEU' : nationality,
@@ -241,11 +266,24 @@ const PassportParser = (function() {
         return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
     }
 
+    // A document is valid for a whole number of years: until the day it was issued on or the day before.
+    function isValidityPeriod(issued, expiry) {
+        return [0, 1].some(days => {
+            const end = parseDate(expiry);
+            end.setDate(end.getDate() + days);
+            const years = end.getFullYear() - parseDate(issued).getFullYear();
+            return years >= 1 && years <= 20 && end.getMonth() === parseDate(issued).getMonth() && end.getDate() === parseDate(issued).getDate();
+        });
+    }
+
     function parseDates(text, known) {
         const dateRegex = /\b(\d{2})[ .\/-]+(\d{2})[ .\/-]+(\d{4})\b/g;
         const dates = [...new Set(Array.from(text.matchAll(dateRegex), match => match.slice(1).join('.')).filter(parseDate))].sort((a, b) => parseDate(a) - parseDate(b));
-        const birthDate = known.birthDate || dates[0] || '';
-        const afterBirth = dates.filter(date => parseDate(date) > parseDate(birthDate));
+        // The earliest date is the birth date unless it starts the validity period: then the birth date was not read.
+        const expiry = parseDate(known.validDate) ? known.validDate : dates[dates.length - 1];
+        const issued = dates.filter(date => date !== expiry && isValidityPeriod(date, expiry)).pop();
+        const birthDate = known.birthDate || (dates[0] !== issued && dates[0]) || '';
+        const afterBirth = birthDate ? dates.filter(date => parseDate(date) > parseDate(birthDate)) : dates;
         const validDate = known.validDate || afterBirth[afterBirth.length - 1] || '';
         const issueDates = afterBirth.filter(date => parseDate(date) < parseDate(validDate) && parseDate(date) <= new Date());
         // ponytail: infer only one date between known DOB and expiry; ambiguous layouts need labeled-date parsing.
@@ -311,7 +349,16 @@ const PassportParser = (function() {
             return null;
         }
         if (fieldName === 'number') return /^[A-Z0-9]{2,16}$/.test(value) ? null : error('Use 2-16 uppercase Latin letters or digits');
-        if (fieldName === 'iin') return validateIINFull(value).valid ? null : error('Invalid IIN');
+        if (fieldName === 'iin') {
+            const iin = validateIINFull(value);
+            if (!iin.valid) return error('Invalid IIN');
+            // An IIN holds its owner's birth date and gender.
+            const differs = [
+                parseDate(context.birthDate) && context.birthDate !== iin.info.birthDate && 'birth date',
+                /^(0|1)$/.test(context.gender) && String(context.gender) !== iin.info.gender && 'gender'
+            ].filter(Boolean);
+            return differs.length ? { level: 'warning', message: 'Does not match ' + differs.join(' and ') } : null;
+        }
         if (fieldName === 'gender') return /^(0|1)$/.test(value) ? null : error('Choose gender');
         if (fieldName === 'documentType') return /^(passport|identity)$/.test(value) ? null : error('Choose passport or identity card');
         if (fieldName === 'nationality') return /^[A-Z]{2,3}$/.test(value) ? null : error('Use a 2-3 letter country code');
@@ -365,7 +412,7 @@ const PassportParser = (function() {
             data.isValid = false;
         }
         if (mrzData) {
-            data.requiresReview = !mrzData.documentType;
+            data.requiresReview = !mrzData.documentType || !!mrzData.namesUncertain;
             data.surname = mrzData.surname || data.surname;
             data.name = mrzData.name || data.name;
             data.number = mrzData.number || data.number;
@@ -443,6 +490,7 @@ const PassportParser = (function() {
             if (!warnings.includes(warning)) warnings.push(warning);
         });
         data.isValid = data.isValid && validation.isValid;
+        if (validateField('iin', data.iin, data)?.level === 'warning') data.requiresReview = true;
         if (!data.birthDate) errors.push('Birth date not found');
         if (!data.validDate) errors.push('Passport expiry date not found');
 

@@ -13,46 +13,12 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
     console.log('[PassportAutoFill] Content script loaded on:', window.location.href);
 
-    // Setup PDF.js worker — call before every PDF operation
-    function ensurePdfWorker() {
-        try {
-            if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdf.worker.min.js');
-            }
-        } catch(e) {
-            console.error('[PassportAutoFill] pdfjsLib init error:', e);
-        }
-    }
-    ensurePdfWorker();
-
-    // Firefox content scripts can't use ReadableStream (PDF.js needs it).
-    // Fallback: send file to background for parsing.
-    function isFirefox() {
-        return typeof InstallTrigger !== 'undefined' ||
-            (navigator.userAgent && navigator.userAgent.toLowerCase().includes('firefox'));
-    }
-
-    async function parsePdfInBackground(file) {
+    function sendToExtension(message) {
         return new Promise(function(resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function() {
-                chrome.runtime.sendMessage(
-                    { action: 'parseDocument', data: reader.result },
-                    function(response) {
-                        if (chrome.runtime.lastError) {
-                            reject(new Error(chrome.runtime.lastError.message));
-                            return;
-                        }
-                        if (response && Array.isArray(response.records)) {
-                            resolve(response);
-                        } else {
-                            reject(new Error(response && response.error || 'Background parse failed'));
-                        }
-                    }
-                );
-            };
-            reader.onerror = function() { reject(reader.error); };
-            reader.readAsArrayBuffer(file);
+            chrome.runtime.sendMessage(message, function(response) {
+                if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+                else resolve(response);
+            });
         });
     }
 
@@ -60,7 +26,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     let pageRates = {};
     let operatorRates = {};
     let extractedPageRates = null;
-    let selectedRateSource = 'auto';
     let previewModal = null;
     let formDetected = false;
     let autoLoginTried = false;
@@ -87,15 +52,20 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         customSiteId = match ? match.siteId : null;
     });
 
-    function getOperatorKey() {
-        const host = window.location.hostname;
-        if (host.includes('kompastour')) return 'kompastour';
-        if (host.includes('kazunion')) return 'kazunion';
-        if (host.includes('joinup')) return 'joinup';
-        if (host.includes('anextour')) return 'anex';
-        if (host.includes('selfietravel')) return 'selfie';
-        if (host.includes('fstravel') || host.includes('funandsun')) return 'fstravel';
-        return null;
+    // Saved passwords go only to an operator's own https address or to one the user added for that operator.
+    function getOperatorKey(customDomains) {
+        if (window.location.protocol !== 'https:') return null;
+        const custom = (customDomains || []).find(domain => domain && matchesDomainPattern(window.location.href, domain.pattern));
+        return Utils.operatorSourceForUrl(window.location.href) || (custom ? custom.siteId : null);
+    }
+
+    // One automatic login per operator in five minutes: a form that comes straight back means the password was refused.
+    const AUTO_LOGIN_PAUSE = 5 * 60 * 1000;
+    function loginOnce(opKey, stamps, login) {
+        if (Math.abs(Date.now() - (stamps || {})[opKey]) < AUTO_LOGIN_PAUSE) return;
+        chrome.storage.local.set({ autoLoginAt: { ...stamps, [opKey]: Date.now() } }, function() {
+            if (!chrome.runtime.lastError) login();
+        });
     }
 
     function closeSamoPopup() {
@@ -106,78 +76,14 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         }
     }
 
-    let captchaAttempts = 0;
-
-    async function trySolveCaptcha() {
-        const captchaImg = Utils.$('#icaptcha, .captcha-self, img[src*="data:image/jpeg"]');
-        if (!captchaImg) return;
-
-        captchaAttempts++;
-        if (captchaAttempts > 3) return;
-
-        let worker;
-        try {
-            const loaded = await loadOCREngine();
-            if (!loaded) return;
-
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d');
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-
-            await new Promise(function(resolve, reject) {
-                img.onload = resolve;
-                img.onerror = reject;
-                img.src = captchaImg.src;
-            });
-
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            ctx.drawImage(img, 0, 0);
-
-            worker = await Tesseract.createWorker('eng', 1, {
-                workerPath: chrome.runtime.getURL('lib/tesseract/worker.min.js'),
-                corePath: chrome.runtime.getURL('lib/tesseract/'),
-                langPath: chrome.runtime.getURL('lib/tesseract/lang'),
-                workerBlobURL: false
-            });
-            await worker.setParameters({
-                tessedit_char_whitelist: '0123456789',
-                tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK
-            });
-            const { data: { text } } = await worker.recognize(canvas);
-            const digits = text.replace(/\D/g, '').trim();
-            if (digits.length > 0) {
-                const captchaInput = Utils.$('#fcaptcha, input[name="antibot"], .captcha-input');
-                if (captchaInput) {
-                    captchaInput.value = digits;
-                    captchaInput.dispatchEvent(new Event('input', { bubbles: true }));
-                    captchaInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-                    const captchaForm = Utils.$('#captchaForm');
-                    if (captchaForm) {
-                        setTimeout(function() {
-                            captchaForm.submit();
-                        }, 300);
-                    }
-                }
-            }
-        } catch (err) {
-            console.error('[PassportAutoFill] Captcha solve error:', err);
-        } finally {
-            if (worker) await worker.terminate();
-        }
-    }
-
     function tryAutoLogin() {
         if (autoLoginTried) {
             checkSessionTimeoutLogin();
             return;
         }
-        const opKey = getOperatorKey();
-        if (!opKey) return;
-
-        chrome.storage.local.get(['operatorCreds', 'activeAccount'], function(res) {
+        chrome.storage.local.get(['operatorCreds', 'activeAccount', 'customDomains', 'autoLoginAt'], function(res) {
+            const opKey = getOperatorKey(res.customDomains);
+            if (!opKey) return;
             const allCreds = res.operatorCreds || {};
             let opCreds = allCreds[opKey];
 
@@ -208,7 +114,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 const cred = opCreds[activeIdx] || opCreds[0];
                 if (cred) {
                     lastUsedCred = cred;
-                    doModalLogin(cred, logonModal);
+                    loginOnce(opKey, res.autoLoginAt, function() { doModalLogin(cred, logonModal); });
                 }
                 return;
             }
@@ -224,16 +130,13 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
             autoLoginTried = true;
 
-            // If captcha present, try to solve it
+            // A captcha is for the person at the keyboard; they log in themselves.
             const captchaForm = Utils.$('#captchaForm, .captcha-wrapper');
-            if (captchaForm && captchaForm.offsetParent !== null) {
-                trySolveCaptcha();
-                return;
-            }
+            if (captchaForm && captchaForm.offsetParent !== null) return;
 
             if (opCreds.length === 1) {
                 lastUsedCred = opCreds[0];
-                doLogin(opCreds[0]);
+                loginOnce(opKey, res.autoLoginAt, function() { doLogin(opCreds[0]); });
                 return;
             }
 
@@ -252,25 +155,19 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         if (!loginInput || !passInput) return;
         if (loginInput.value.length > 0) return;
 
-        if (lastUsedCred) {
-            doModalLogin(lastUsedCred, logonModal);
-            return;
-        }
-
-        const opKey = getOperatorKey();
-        if (!opKey) return;
-
-        chrome.storage.local.get(['operatorCreds', 'activeAccount'], function(res) {
+        chrome.storage.local.get(['operatorCreds', 'activeAccount', 'customDomains', 'autoLoginAt'], function(res) {
+            const opKey = getOperatorKey(res.customDomains);
+            if (!opKey) return;
             const allCreds = res.operatorCreds || {};
             let opCreds = allCreds[opKey];
-            if (!opCreds || opCreds.length === 0) return;
+            if (!lastUsedCred && (!opCreds || opCreds.length === 0)) return;
 
             const activeIdx = res.activeAccount && res.activeAccount[opKey] != null
                 ? res.activeAccount[opKey] : 0;
-            const cred = opCreds[activeIdx] || opCreds[0];
+            const cred = lastUsedCred || opCreds[activeIdx] || opCreds[0];
             if (cred) {
                 lastUsedCred = cred;
-                doModalLogin(cred, logonModal);
+                loginOnce(opKey, res.autoLoginAt, function() { doModalLogin(cred, logonModal); });
             }
         });
     }
@@ -560,20 +457,22 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return match ? match[1] : '';
     }
 
+    // Fields may share a parent, so each keeps its own hint.
+    const liveHints = new WeakMap();
     function showTouristFieldValidation(element, result) {
         const chosen = element.tagName === 'SELECT' && element.nextElementSibling && element.nextElementSibling.classList.contains('chosen-container') ? element.nextElementSibling : null;
         const visual = chosen ? chosen.querySelector('.chosen-single') || chosen : element;
         visual.classList.remove('fs-live-invalid', 'fs-live-warning');
         element.removeAttribute('aria-invalid');
-        let hint = element.parentElement && element.parentElement.querySelector('.fs-live-validation');
-        if (hint) hint.remove();
+        liveHints.get(element)?.remove();
         if (!element.value && !result) return;
 
         if (!result) return;
         visual.classList.add(result.level === 'warning' ? 'fs-live-warning' : 'fs-live-invalid');
         if (result.level === 'error') element.setAttribute('aria-invalid', 'true');
         if (!result || !element.parentElement) return;
-        hint = document.createElement('span');
+        const hint = document.createElement('span');
+        liveHints.set(element, hint);
         hint.className = 'fs-live-validation' + (result.level === 'warning' ? ' warning' : '');
         hint.setAttribute('role', 'status');
         hint.textContent = result.message;
@@ -592,6 +491,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             optionText: selected && selected.text,
             nationalityOption,
             birthDate: contextValue(element, 'BORN'),
+            gender: tourist && tourist.querySelector('select[name$="[MALE]"]')?.value,
             issueDate: contextValue(element, 'PGIVEN'),
             validDate: contextValue(element, 'PVALID')
         });
@@ -617,6 +517,10 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 tourist?.querySelectorAll('input[name$="[BORN]"], input[name$="[PGIVEN]"], input[name$="[PVALID]"]').forEach(input => {
                     if (input !== element) validateTouristElement(input);
                 });
+            }
+            if (['BORN', 'MALE'].includes(fieldName)) {
+                const iin = element.closest('div.tourist')?.querySelector('input[name$="[INN]"]');
+                if (iin && iin.value) validateTouristElement(iin);
             }
         };
         document.addEventListener('input', function(event) {
@@ -738,7 +642,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -773,7 +677,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -807,7 +711,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -826,14 +730,20 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             if (files.length === 1) {
                 await handlePdf(files[0], index, zoneElement);
             } else if (files.length > 1) {
-                await handleMultiplePdfs(files, zoneElement);
+                await handleMultiplePdfs(files, index, zoneElement);
             }
         });
         input.click();
     }
 
-    async function handleMultiplePdfs(files, triggerZone) {
-        const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+    // The tourist a document was dropped on and those after it.
+    function touristsFrom(index) {
+        const tourists = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+        return tourists.slice(Math.max(0, tourists.findIndex(d => d.dataset.peopleinc === String(index))));
+    }
+
+    async function handleMultiplePdfs(files, touristIndex, triggerZone) {
+        const available = touristsFrom(touristIndex);
         if (!available.length) {
             updateZoneStatus(triggerZone, 'No tourists on page', 'red');
             return;
@@ -854,7 +764,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     parsedResults.push({ parsed, file });
                 }
             } catch (error) {
-                updateZoneStatus(triggerZone, file.name + ': ' + error.message, 'red');
+                updateZoneStatus(triggerZone, file.name + ': ' + (error && error.message || 'Document error'), 'red');
                 return; // Keep file-to-tourist alignment; do not fill an ERROR placeholder.
             }
         }
@@ -999,21 +909,24 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         lastKnownPrice = price;
     }
 
-    /* ==================== OCR ==================== */
-
-    async function loadOCREngine() {
-        if (typeof Tesseract !== 'undefined' && Tesseract.createWorker) return true;
-        if (typeof self !== 'undefined' && self.Tesseract && self.Tesseract.createWorker) return true;
-        if (typeof window !== 'undefined' && window.Tesseract && window.Tesseract.createWorker) return true;
-        return false;
-    }
-
     /* ==================== FILE HANDLING (PDF + Image) ==================== */
 
+    // A page script cannot start extension workers, so pdf.js and Tesseract run in an extension document
+    // (offscreen document in Chrome, background page in Firefox). Chrome messages are JSON, hence base64.
     async function readDocument(file) {
         if (file.size > 25 * 1024 * 1024) throw new Error('File is too large (25 MB max)');
-        if (isFirefox() && !file.type.startsWith('image/')) return parsePdfInBackground(file);
-        return DocumentReader.read(file, { pdfjs: pdfjsLib });
+        const dataUrl = await new Promise(function(resolve, reject) {
+            const reader = new FileReader();
+            reader.onload = function() { resolve(reader.result); };
+            reader.onerror = function() { reject(new Error('Cannot read document file')); };
+            reader.readAsDataURL(file);
+        });
+        const parser = await sendToExtension({ action: 'prepareParser' });
+        if (!parser || !parser.target) throw new Error(parser && parser.error || 'Document parser is unavailable');
+        const response = await sendToExtension({ target: parser.target, action: 'parseDocument',
+            name: file.name, type: file.type, data: dataUrl.slice(dataUrl.indexOf(',') + 1) });
+        if (response && Array.isArray(response.records)) return response;
+        throw new Error(response && response.error || 'Document parse failed');
     }
 
     async function handlePdf(file, touristIndex, zoneElement) {
@@ -1030,9 +943,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 }
             }
             if (result.records.length > 1) {
-                const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
-                const start = available.findIndex(d => d.dataset.peopleinc === String(touristIndex));
-                showGroupFillModal(result.records.map(parsed => ({ parsed, file })), available.slice(Math.max(0, start)), zoneElement);
+                showGroupFillModal(result.records.map(parsed => ({ parsed, file })), touristsFrom(touristIndex), zoneElement);
                 return false;
             }
             const parsedData = result.records[0];
@@ -1045,7 +956,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             showPreviewModal(parsedData, touristIndex, zoneElement);
             return false;
         } catch (error) {
-            updateZoneStatus(zoneElement, error.message || 'Document error', 'red');
+            updateZoneStatus(zoneElement, error && error.message || 'Document error', 'red');
             return false;
         }
     }
@@ -1080,11 +991,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     ${ocrWarningHtml}
                     ${data.requiresReview ? '<div class="fs-ocr-warning">Extraction is uncertain. Verify every field before filling.</div>' : ''}
                     ${[...(data.errors || []), ...(data.warnings || [])].length ? '<div class="fs-extraction-warnings">' + [...(data.errors || []), ...(data.warnings || [])].map(warning => Utils.escapeHtml(warning)).join('<br>') + '</div>' : ''}
-                    <div class="fs-validation-summary ${validation.isValid ? 'success' : 'error'}">
-                        <span class="fs-validation-icon">${validation.isValid ? '✓' : '!'}</span>
-                        <span>${validation.isValid ? 'Data looks good' : 'Please check highlighted fields'}</span>
-                        ${validation.warnings.length > 0 ? '<span class="fs-warnings-count">' + validation.warnings.length + ' warning(s)</span>' : ''}
-                    </div>
+                    <div class="fs-validation-summary"></div>
 
                     <div class="fs-data-grid">
                         <div class="fs-field-row"><label for="preview-documentType">Document Type</label><div class="fs-field-input">
@@ -1265,8 +1172,12 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     function updateModalValidation(modal, data, validation) {
         const summary = Utils.$('.fs-validation-summary', modal);
         if (summary) {
-            summary.className = 'fs-validation-summary ' + (validation.isValid ? 'success' : 'error');
-            summary.textContent = validation.isValid ? 'Data looks good' : validation.warnings.join('; ');
+            // "Looks good" is only for a confident reading that raised nothing; valid fields alone do not make it one.
+            const uncertain = data.ocrUsed || data.requiresReview || (data.errors || []).length > 0 || (data.warnings || []).length > 0;
+            const level = !validation.isValid ? 'error' : uncertain || validation.warnings.length ? 'warning' : 'success';
+            summary.className = 'fs-validation-summary ' + level;
+            summary.textContent = level === 'success' ? 'Data looks good' :
+                validation.warnings.concat(level === 'warning' && uncertain ? 'Verify every field against the document' : []).join('; ');
         }
         const fields = {
             surname: 'surname', name: 'name', number: 'number', birthDate: 'birth',
@@ -1380,31 +1291,30 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         updateZoneStatus(zoneElement, 'Filling...', 'orange');
         const values = {
             LASTNAME_LNAME: data.surname, FIRSTNAME_LNAME: data.name, BORN: data.birthDate,
-            PNUMBER: data.number, PGIVEN: data.issueDate, PVALID: data.validDate,
-            PGIVENORG: data.authority, INN: data.iin || '', EMAIL: data.email || '',
+            PNUMBER: data.number, PVALID: data.validDate, INN: data.iin || '',
             PSERIE: settings.forceKAZSeries && /^(KAZ|KZ)$/i.test(data.nationality) ? 'KAZ' : data.pserie || ''
         };
-        for (const [key, value] of Object.entries(values)) {
-            // Do not erase an operator/user value when the document has no issuance information.
-            if (['PGIVEN', 'PGIVENORG'].includes(key) && !value) continue;
-            setInputValue(index, key, value);
+        for (const [key, value] of Object.entries(values)) setInputValue(index, key, value);
+        // The document or the preview may lack these.
+        const optional = { PGIVEN: data.issueDate, PGIVENORG: data.authority, EMAIL: data.email, MOBILE: data.phone, PHONE: data.phone };
+        for (const [key, value] of Object.entries(optional)) setOptionalInputValue(index, key, value);
+        if (field('select', 'MALE') && !await fillSelectWithRetry(index, 'MALE', data.gender)) {
+            updateZoneStatus(zoneElement, 'Gender not available', 'red');
+            return false;
         }
-        for (const key of ['MOBILE', 'PHONE']) {
-            if (field('input', key)) setInputValue(index, key, data.phone || '');
-        }
-        if (field('select', 'MALE') && !await fillSelectWithRetry(index, 'MALE', data.gender)) return false;
 
         const mandatory = ['LASTNAME_LNAME', 'FIRSTNAME_LNAME', 'BORN', 'PNUMBER', 'PVALID'];
         const filled = mandatory.every(key => field('input', key)?.value === String(values[key]));
-        const contactsFilled = ['MOBILE', 'PHONE'].every(key => {
-            const input = field('input', key);
-            return !input || input.value === (data.phone || '');
-        });
+        // A form may lack these fields, and the page may have rewritten the ones it has.
+        const holds = (tag, key, value) => { const element = field(tag, key); return !element || element.value === String(value); };
+        const restFilled = holds('input', 'INN', values.INN) && holds('select', 'MALE', data.gender) && holds('select', 'HUMAN', humanValue) &&
+            (!data.issueDate || holds('input', 'PGIVEN', data.issueDate));
+        const contactsFilled = ['MOBILE', 'PHONE'].every(key => !data.phone || holds('input', key, data.phone));
         const countryValue = autoDetectNationality(index, data.nationality);
         const selectedCountry = field('select', 'NATIONALITY')?.value === countryValue;
         const docValue = autoDetectIdentityDoc(index, data.documentType || 'passport');
         const selectedDoc = field('select', 'IDENTITY_DOCUMENT')?.value === docValue;
-        if (!filled || !contactsFilled || !selectedCountry || !selectedDoc) {
+        if (!filled || !restFilled || !contactsFilled || !selectedCountry || !selectedDoc) {
             updateZoneStatus(zoneElement, 'Form changed; check fields before booking', 'red');
             return false;
         }
@@ -1536,6 +1446,16 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
         input.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+
+    // For a value the document or the preview may lack. An empty one only removes what an earlier
+    // fill wrote, so a field typed by the agent keeps its value.
+    const writtenByFill = new WeakMap();
+    function setOptionalInputValue(index, namePart, value) {
+        const input = Utils.$(`input[name*="[${index}][${namePart}]"]`);
+        if (!input || (!value && (!input.value || writtenByFill.get(input) !== input.value))) return;
+        setInputValue(index, namePart, value || '');
+        writtenByFill.set(input, input.value);
     }
 
     function setSelectValue(index, namePart, value) {
@@ -1881,10 +1801,11 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         init: function() { this.convertAllPrices(); },
         convertAllPrices: function() {
             const selectors = '.CLAIMPRICE, .amount_money, .commission_money, .cells.price .content, .PRICE_DETAIL td, .fcontent .content';
-            document.querySelectorAll(selectors).forEach(element => this.convertPriceElement(element));
+            document.querySelectorAll(selectors).forEach(element => this.convertPriceElement(element, selectors));
         },
-        convertPriceElement: function(element) {
-            const price = Utils.parsePrice(originalPriceText(element));
+        convertPriceElement: function(element, selectors) {
+            // Of matched elements nested in each other only the innermost shows the conversion, or one price gets two.
+            const price = !element.querySelector(selectors) && Utils.parsePrice(originalPriceText(element));
             let span = Array.from(element.children).find(child => child.classList.contains('fs-price-kzt'));
             const rate = price && price.currency !== 'KZT' && conversionRate(price.currency);
             if (!price || !Number.isFinite(rate) || rate <= 0) {
@@ -1901,10 +1822,9 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         }
     };
 
-    chrome.storage.local.get(['currencyRates', 'operatorRates', 'rateSource'], function(result) {
+    chrome.storage.local.get(['currencyRates', 'operatorRates'], function(result) {
         pageRates = result.currencyRates || {};
         operatorRates = result.operatorRates || {};
-        selectedRateSource = result.rateSource || 'auto';
         initPriceWidget();
         CurrencyConverter.init();
         const source = currentOperatorSource();
@@ -1919,10 +1839,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     });
     if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function(changes, area) {
         if (area !== 'local') return;
-        if (changes.rateSource) {
-            selectedRateSource = changes.rateSource.newValue || 'auto';
-            debouncedInit();
-        }
         if (changes.currencyRates) {
             pageRates = changes.currencyRates.newValue || {};
         }
@@ -1943,6 +1859,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         initDropZones,
         initPriceWidget,
         handlePdf,
-        fillFromTemplate
+        fillFromTemplate,
+        tryAutoLogin,
+        checkSessionTimeoutLogin
     };
 })();

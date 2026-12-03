@@ -25,7 +25,9 @@ for (const [input, amount, currency] of [
     ['Total: 1 234,56 USD', 1234.56, 'USD'], ['598.75 KZT', 598.75, 'KZT'],
     ['$ 1,234.56', 1234.56, 'USD'], ['€ 1.234,56', 1234.56, 'EUR'],
     ['1\u00a0234,50 ₽', 1234.5, 'RUB'], ['£12.25', 12.25, 'GBP'],
-    ['Стоимость: 5 000 ₸', 5000, 'KZT'], ['usd 20', 20, 'USD'], ['0 KZT', 0, 'KZT']
+    ['Стоимость: 5 000 ₸', 5000, 'KZT'], ['usd 20', 20, 'USD'], ['0 KZT', 0, 'KZT'],
+    ['12,500 KZT', 12500, 'KZT'], ['1,500 USD', 1500, 'USD'], ['$ 999,000', 999000, 'USD'],
+    ['12,50 KZT', 12.5, 'KZT'], ['1,5000 USD', 1.5, 'USD'], ['0,500 USD', 0.5, 'USD'], ['1.500 USD', 1.5, 'USD']
 ]) {
     assert.strictEqual(parsePrice(input).amount, amount, input);
     assert.strictEqual(parsePrice(input).currency, currency, input);
@@ -34,6 +36,8 @@ for (const input of [null, '', '1234', 'USD', 'NaN USD', '1e3 USD', '-12 USD', '
     '12 34 KZT', 'USD 1e3', 'USD -12', '123 USDXYZ', 'ABCUSD 123']) {
     assert.strictEqual(parsePrice(input), null, String(input));
 }
+
+assert.strictEqual(parsePrice('465,125 KZT', true).amount, 465.125, 'a rate keeps the lone comma as decimal');
 
 const now = Date.now();
 const { isUsableRates, parseOperatorRates, rateDate, operatorSourceForUrl } = context.self.Utils;
@@ -87,6 +91,7 @@ const datedRows = `<tr><td>01.01.2099</td><td>999 KZT</td><td>888 KZT</td></tr><
 const anex = parseOperatorRates(table(datedRows, 9), 'anex', now);
 assert.strictEqual(anex.USD, 464, 'latest effective date selected even if future row comes first');
 assert.strictEqual(anex.date, rateDate(now));
+assert.strictEqual(parseOperatorRates(table(`<tr><td>${rateDate(now)}</td><td>541,125 KZT</td><td>465,125 KZT</td></tr>`, 9), 'anex', now).USD, 465.125, 'rate with three decimals is not read as thousands');
 assert.strictEqual(parseOperatorRates('<div>100 USD = 46 300 KZT</div>', 'fstravel', now).USD, 463, 'explicit unit multiplier respected');
 assert.strictEqual(parseOperatorRates('<div>1 USD = -504,25 KZT</div>', 'fstravel', now), null);
 assert.strictEqual(parseOperatorRates('<div>-100 USD = 46 300 KZT</div>', 'fstravel', now), null);

@@ -67,7 +67,7 @@ async function scenario() {
         check(storage.currencyRates.USD === 650.25 && storage.currencyRates.source === 'joinup', 'current operator wins over saved NBK preference');
         chrome.storage.local.set({ rateSource: 'auto' });
         await pause(1000);
-        check(storage.currencyRates.USD === 650.25, 'source switch re-extracts existing page rates without DOM changes');
+        check(storage.currencyRates.USD === 650.25, 'source switch in the popup leaves the rates taken from this page alone');
         chrome.storage.local.set({ currencyRates: { ...storage.currencyRates, source: 'kompastour', sourceUrl: 'https://online.kz.kompastour.com/search_tour', USD: 999 } });
         await pause(500);
         check(price.querySelector('.fs-price-kzt').textContent.includes('715 275'), 'other tab rate cannot replace this operator conversion');

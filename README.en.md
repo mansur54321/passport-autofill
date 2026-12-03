@@ -4,7 +4,7 @@
 
 A browser extension that fills tourist details from PDFs, passport photos and identity cards on travel B2B booking sites. Recognition runs locally, with an editable preview before filling.
 
-[Download 0.8.0](https://github.com/mansur54321/passport-autofill/releases/tag/v0.8.0) · [Changelog](CHANGELOG.md) · [Verification record](docs/PRODUCTION_CHECK.md)
+[Download 0.9.0](https://github.com/mansur54321/passport-autofill/releases/tag/v0.9.0) · [Changelog](CHANGELOG.md) · [Verification record](docs/PRODUCTION_CHECK.md)
 
 ## Interface
 
@@ -41,21 +41,21 @@ Settings (RU) and preview (EN), captured from the actual interface on a local de
 | Pegast, Sanat, ABK Tourism | Unverified | Not advertised as verified integrations |
 | Tez, Calipso | Unsupported | No verified platform integration |
 
-Anonymous retrieval of each operator's own rates passed for five operators. Authenticated filling on every site and actual extension-runtime OCR remain separate checks; see the [verification record](docs/PRODUCTION_CHECK.md).
+Anonymous retrieval of each operator's own rates passed for five operators. Document reading by the built extension is covered by an automated test in Chromium and Firefox on synthetic documents. Authenticated filling on operator sites and recognition quality on real documents remain separate checks; see the [verification record](docs/PRODUCTION_CHECK.md).
 
 ## Installation
 
 ### Chrome / Edge / Chromium
 
-1. Download and extract the [Chrome 0.8.0 archive](https://github.com/mansur54321/passport-autofill/releases/download/v0.8.0/passport-autofill-chrome-0.8.0.zip).
+1. Download and extract the [Chrome 0.9.0 archive](https://github.com/mansur54321/passport-autofill/releases/download/v0.9.0/passport-autofill-chrome-0.9.0.zip).
 2. Open `chrome://extensions/` or `edge://extensions/` and enable Developer mode.
 3. Choose “Load unpacked” and select the Chrome build folder containing `manifest.json`.
 
-Use the Chrome release archive or `dist/chrome/` after building. Do not load `src/` directly in Chrome: its source manifest uses Firefox background scripts and needs the build transformation.
+Use the Chrome release archive or `dist/chrome/` after building. Do not load `src/` directly in Chrome: its source manifest uses Firefox background scripts and needs the build transformation. Chrome 116 or later is required.
 
 ### Firefox
 
-1. Download and extract the [Firefox 0.8.0 archive](https://github.com/mansur54321/passport-autofill/releases/download/v0.8.0/passport-autofill-firefox-0.8.0.zip).
+1. Download and extract the [Firefox 0.9.0 archive](https://github.com/mansur54321/passport-autofill/releases/download/v0.9.0/passport-autofill-firefox-0.9.0.zip).
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Choose “Load Temporary Add-on” and select the Firefox build's `manifest.json`.
 
@@ -79,11 +79,12 @@ On an operator page, the rate source is locked to that operator. If its rate is 
 - Documents are not sent to an external OCR service: the engine and language assets are bundled. Network requests separately serve operator sites, rates and release checks.
 - Passwords and saved templates reside in the local browser profile **without additional application-level encryption**. Use a private, access-controlled profile and do not publish exports containing personal data.
 - Screenshots use test data. Real documents, credentials and the diagnostic corpus are excluded from the repository and release archives.
-- Auto-login and the auxiliary CAPTCHA recognition helper do not guarantee successful authentication. Human verification of the final booking is still required.
+- The extension can access https pages of the operators only; http and local files (`file://`) are not permitted. An additional address is added as `https://*.example.com/*` and needs a separate browser permission.
+- Auto-login enters a saved account only over https, only on the operator's own address or on an address you added for that operator, and at most once in five minutes. The extension does not read CAPTCHAs: with one on the page, the person logs in. Human verification of the final booking is still required.
 
 ## Development
 
-Use a current Node.js LTS release and Git. DOM tests require Chromium; installing a release build does not require Node.js. No separate dependency installation is needed to build.
+Use Node.js 24 and Git; the tests also need Chromium, Firefox and `openssl`. Installing a release build does not require Node.js. No separate dependency installation is needed to build.
 
 Run from the repository root:
 
@@ -103,12 +104,15 @@ src/                       extension runtime source
   background.js            background tasks and rates
   content.js               booking-form integration
   popup.html, popup.js      extension popup
+  offscreen.html, offscreen.js  document reading in Chrome
   passport-parser.js        parser and validators
   lib/                     PDF.js, OCR, shared reader and utilities
   icons/                   icons
 scripts/build.js           browser-specific build generator
-tests/run.js               main test runner
-tests/test-*.js             individual regression checks
+tests/run.js               runs every check
+tests/test-*.js             individual suites
+tests/e2e/                 scenarios with the built extension in Chromium and Firefox
+.github/workflows/         test run on GitHub
 docs/                      build guide, verification record, screenshots
 dist/                      generated builds; excluded from Git
 README.md, README.en.md     Russian / English documentation
@@ -118,16 +122,18 @@ CHANGELOG.md               release history
 ### Tests
 
 ```bash
-node tests/run.js
-node tests/test-workflow.js
-node tests/test-page-rates.js
-node tests/test-document-reader.js
+node tests/run.js             # everything
+node tests/test-parser.js     # any suite also runs on its own
+node tests/e2e/chrome.js
+node tests/e2e/firefox.js
 ```
 
-The main runner checks Node scenarios and generates browser builds. Workflow and page-rate tests use a real Chromium DOM but mock external API/PDF/OCR boundaries. They do not verify live operator accounts or browser OCR quality. Set `PASSPORT_CHROMIUM` if your executable is not named `chromium`.
+`node tests/run.js` builds both variants and runs every suite: unit suites on Node.js, page fixtures in Chromium (`test-workflow.js`, `test-page-rates.js`; extension APIs and recognition are mocked there) and scenarios with the built extension in Chromium and Firefox (`tests/e2e/`). In the scenarios the extension itself reads synthetic PDFs and photos, with pdf.js and Tesseract not mocked, fills a test form on a local https server, logs in with a saved account and imports settings.
+
+Chromium, Firefox and `openssl` are required: a missing one fails the run instead of skipping. Set `PASSPORT_CHROMIUM` and `PASSPORT_FIREFOX` for other executable names. None of this verifies live operator accounts or recognition quality on real documents.
 
 Further reading: [build guide](docs/BUILD.md), [verification results and limitations](docs/PRODUCTION_CHECK.md), [changelog](CHANGELOG.md).
 
 ## License
 
-MIT.
+[GNU General Public License v3.0](LICENSE). The bundled pdf.js, Tesseract.js and language data keep their own licenses (Apache-2.0 and MIT); the texts are in `src/lib/`.
