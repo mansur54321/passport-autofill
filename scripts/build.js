@@ -4,6 +4,8 @@ const path = require('path');
 const SRC = path.join(__dirname, '..', 'src');
 const DIST = path.join(__dirname, '..', 'dist');
 
+const LICENSE = path.join(__dirname, '..', 'LICENSE'); // GPL-3.0: the text goes with every package
+
 const FILES = [
     'background.js', 'content.js', 'passport-parser.js', 'i18n.js',
     'popup.html', 'popup.js', 'style.css',
@@ -48,6 +50,7 @@ function buildChrome() {
         const src = path.join(SRC, f);
         if (fs.existsSync(src)) copyFile(src, path.join(out, f));
     });
+    fs.copyFileSync(LICENSE, path.join(out, 'LICENSE'));
 
     console.log('Chrome build: ' + out);
 }
@@ -69,6 +72,7 @@ function buildFirefox() {
         const src = path.join(SRC, f);
         if (fs.existsSync(src)) copyFile(src, path.join(out, f));
     });
+    fs.copyFileSync(LICENSE, path.join(out, 'LICENSE'));
 
     console.log('Firefox build: ' + out);
 }

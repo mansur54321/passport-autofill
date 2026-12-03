@@ -258,6 +258,7 @@ try {
     assert(firefoxManifest.permissions.includes('webNavigation'), 'Firefox build keeps webNavigation retry support');
     assert(chromeManifest.permissions.includes('offscreen') && !firefoxManifest.permissions.includes('offscreen'), 'only the Chrome build asks for the offscreen permission');
     assert(fs.existsSync(path.join(ROOT, 'dist/chrome/offscreen.html')) && fs.existsSync(path.join(ROOT, 'dist/chrome/offscreen.js')), 'Chrome build ships the offscreen parser document');
+    assert(['chrome', 'firefox'].every(browser => fs.readFileSync(path.join(ROOT, 'dist', browser, 'LICENSE'), 'utf8').startsWith('GNU GENERAL PUBLIC LICENSE')), 'both packages carry the GPL text');
     assert(!fs.existsSync(path.join(ROOT, 'dist/firefox/offscreen.html')) && !fs.existsSync(path.join(ROOT, 'dist/firefox/background-loader.js')), 'Firefox build has no Chrome-only or leftover files');
 } catch(e) {
     failed++;
