@@ -4,6 +4,8 @@
 
 This is a verification record, not an all-platform production certification. No passport fields, credentials or private file identifiers are included.
 
+The record below describes release 0.8.0. Checks made for release 0.9.0 are in the [update of 4 December 2026](#update--4-december-2026) at the end.
+
 ## Public operator rates
 
 Checked anonymously through the current background fetch flow at approximately 18:10 Asia/Almaty. Values below are KZT per one currency unit; the provider's effective date was 05.09.2026. Operator quotes legitimately differ from the National Bank reference rate.
@@ -54,3 +56,20 @@ README screenshots show the real popup and editable-preview markup/styles in iso
 - Tez and Calipso do not have verified integrations and must not be presented as supported.
 
 Passwords and saved templates reside in local browser-profile storage without additional application-level encryption. Their persistence requires an explicit save; use a private, access-controlled profile.
+
+## Update — 4 December 2026
+
+This section covers release 0.9.0; its changes are listed in the [changelog](../CHANGELOG.md). The record above is left as written on 5 September; where the two disagree about automated checks or about OCR inside the extension, this section is the later one.
+
+`node tests/run.js` passed 143 checks on Linux with Node.js 24.22.3, Chromium 158.0.8127.107 and Firefox 161.0.1. The runner now starts every suite: the parser, shared-reader, content, popup, background and utility suites on Node.js, the Chromium DOM fixtures, and scenarios that load the built extension into Chromium and into Firefox (`tests/e2e/`).
+
+In those scenarios the extension itself reads synthetic documents — a PDF with a text layer, a scanned PDF, scans and photos turned sideways, PNG and JPEG photos, a large file — with the bundled pdf.js and Tesseract.js and nothing mocked at the PDF/OCR boundary: through the offscreen document in Chromium, including a scan during which the service worker is stopped, and through the background page in Firefox. They also fill a three-tourist test form served over https by a local server, read a photo on the popup's Tools tab, check that a saved account is entered once and not again when the login form comes back, and that an imported settings file is saved only after confirmation.
+
+What this does and does not establish:
+
+- Tesseract.js, its workers and WASM run inside the extension in the Chromium and Firefox versions named above. This supersedes the "remains unverified" statements above for the runtime itself, not for recognition quality.
+- Every document in these tests is synthetic. The private corpus described above was not rerun, so its accuracy findings stand, and recognition of real passports and identity cards after the parser changes is unverified.
+- No operator site was opened. Field layouts, login pages and the read-back after filling ("Form changed; check fields before booking") are unverified against live operators.
+- Edge and older browser versions were not run. The Chrome build declares Chrome 116 as its minimum.
+- Whether a browser keeps an optional permission granted earlier for a `*://` custom address after the switch to https-only patterns is unverified; such an address may have to be added again.
+- The numbers above are from a local run. The GitHub Actions workflow (`.github/workflows/tests.yml`) runs the same command on GitHub; its results are on the repository's Actions page.

@@ -42,7 +42,7 @@ try {
     const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
     assert(!!manifest, 'manifest.json parses');
     assertEqual(manifest.manifest_version, 3, 'manifest_version is 3');
-    assertEqual(manifest.version, '0.8.0', 'version is 0.8.0');
+    assertEqual(manifest.version, '0.9.0', 'version is 0.9.0');
     assert(!!manifest.content_scripts, 'has content_scripts');
     assert(!!manifest.background, 'has background');
     assert(!!manifest.background.scripts, 'source manifest uses Firefox background.scripts');

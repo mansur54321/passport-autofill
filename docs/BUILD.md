@@ -2,11 +2,11 @@
 
 [Русское описание](../README.md#разработка) · [English overview](../README.en.md#development) · [Verification limits](PRODUCTION_CHECK.md)
 
-Run commands from the repository root, not from `docs/`. Use a current Node.js LTS release; no separate dependency installation is needed. Runtime source lives in `src/`; builds are generated in `dist/`.
+Run commands from the repository root, not from `docs/`. Use Node.js 24; no separate dependency installation is needed. Runtime source lives in `src/`; builds are generated in `dist/`, each with the GPL-3.0 text in `LICENSE`.
 
 ## Chrome / Edge (Chromium)
 
-Use the generated `dist/chrome/` build. `src/manifest.json` uses Firefox background scripts and must not be installed unchanged in Chrome.
+Use the generated `dist/chrome/` build. `src/manifest.json` uses Firefox background scripts and must not be installed unchanged in Chrome. The build needs Chrome 116 or later: documents are read in an offscreen document.
 
 ### Install:
 
@@ -24,7 +24,7 @@ node scripts/build.js chrome
 
 ## Firefox
 
-Use a current Firefox release. A generated Firefox manifest is not proof that every native Firefox OCR workflow has been tested; see the [verification record](PRODUCTION_CHECK.md).
+Use a current Firefox release. The browser scenarios run the Firefox build on synthetic documents; that is not proof for every operator page or for real scans; see the [verification record](PRODUCTION_CHECK.md).
 
 ### Build:
 
@@ -62,16 +62,14 @@ node scripts/build.js
 - `scripting.executeScript` uses promises (handled with fallback)
 - `importScripts` not available (loaded via `background.scripts` array)
 - `chrome` shim: `if (typeof browser !== 'undefined') var chrome = browser;`
+- Documents are read in the background page, which loads pdf.js and Tesseract on first use; Chrome reads them in an offscreen document (`offscreen` permission, `offscreen.html`, `offscreen.js`)
 
 ## Verify the build
 
 ```bash
 node tests/run.js
-node tests/test-workflow.js
-node tests/test-page-rates.js
-node tests/test-document-reader.js
 ```
 
-The main runner regenerates `dist/chrome/` and `dist/firefox/`. The two DOM suites require Chromium; set `PASSPORT_CHROMIUM` for a non-default executable. Fixtures mock extension/PDF/OCR boundaries and do not certify authenticated operator sessions.
+The runner regenerates `dist/chrome/` and `dist/firefox/` and runs every suite, including scenarios that load both builds into Chromium and Firefox and read synthetic documents with the bundled pdf.js and Tesseract. It needs Chromium, Firefox and `openssl`, and fails if one is missing; set `PASSPORT_CHROMIUM` and `PASSPORT_FIREFOX` for non-default executables. Any suite also runs on its own, for example `node tests/e2e/firefox.js`. The tests do not certify authenticated operator sessions or recognition of real documents.
 
-For a packaged build, use the browser-specific assets from [release 0.8.0](https://github.com/mansur54321/passport-autofill/releases/tag/v0.8.0), not GitHub's generic source archive.
+For a packaged build, use the browser-specific assets from [release 0.9.0](https://github.com/mansur54321/passport-autofill/releases/tag/v0.9.0), not GitHub's generic source archive.
