@@ -60,7 +60,8 @@ assert(!/onclick\s*=/.test(popupCode), 'generated markup contains no inline oncl
 assert(popupCode.includes('file.size > 1024 * 1024'), 'settings import is size-limited');
 assert(popupCode.includes("chrome.permissions.request({ origins: [res.origin] }"), 'custom domain requests host permission');
 const popupHtml = fs.readFileSync(path.join(SRC, 'popup.html'), 'utf8');
-assert(popupHtml.includes('src="lib/document-reader.js"') && popupHtml.includes('src="lib/tesseract.min.js"'), 'popup loads shared reader and local OCR runtime');
+assert(!/lib\/(?:pdf|tesseract|document-reader)/.test(popupHtml), 'opening the popup loads neither pdf.js nor Tesseract');
+assert(popupHtml.indexOf('src="lib/utils.js"') > 0 && popupHtml.indexOf('src="lib/utils.js"') < popupHtml.indexOf('src="popup.js"'), 'the script loader is on the page before the popup code');
 
 console.log('\n=== Language whitelist ===');
 const langWrites = [];
@@ -69,6 +70,7 @@ new Function('self', 'chrome', 'document', i18nCode)(i18nSelf, { storage: { loca
 i18nSelf.setLang('de');
 equal(langWrites.pop(), { language: 'ru' }, 'unsupported language falls back to Russian');
 equal(i18nSelf.t('settings'), 'Настройки', 'translation uses whitelisted language');
+equal([i18nSelf.t('years'), i18nSelf.t('months')], ['г.', 'мес.'], 'years and months have their own labels');
 
 // Run actual popup initialization and registered handlers; no source extraction or mocked parser validation.
 async function testTemplateHandlers() {
@@ -86,9 +88,11 @@ async function testTemplateHandlers() {
         return elements.get(id);
     };
     let init;
+    const loadedScripts = [];
     const doc = {
         getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [],
-        querySelector: getElement, addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; }
+        querySelector: getElement, addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; },
+        createElement: () => ({}), head: { appendChild(script) { loadedScripts.push(script.src); queueMicrotask(script.onload); } }
     };
     const sent = [];
     let fillResponse = { success: true };
@@ -109,7 +113,9 @@ async function testTemplateHandlers() {
     };
     const readFiles = [];
     // Reader owns PDF.js/Tesseract; popup tests mock that module boundary, preserving actual parser validation.
+    const scriptsAtRead = [];
     const documentReader = { async read(file) {
+        scriptsAtRead.push(loadedScripts.length);
         readFiles.push(file);
         if (file.result) return await file.result;
         return { records: [{ ...parser.parse(await file.text), sourcePage: 1 }], pageCount: 1, skippedPages: 0 };
@@ -131,6 +137,10 @@ async function testTemplateHandlers() {
         authority: 'AUTHORITY A', gender: '0', email: 'a@example.com', phone: '77010000000'
     };
     console.log('\n=== Template handler regressions ===');
+    getElement('birthDateInput').value = '15.01.1990';
+    getElement('calcAgeBtn').listeners.click();
+    assert(/<div class="tool-result-title">\d+ years \d+ months<\/div>/.test(getElement('ageResult').innerHTML), 'age shows years as years and months as months');
+    equal(loadedScripts, [], 'nothing is loaded for the reader until a document is chosen');
     populate(personA);
     getElement('tplName').value = 'Trip label';
     getElement('email').value = 'operator@example.com';
@@ -186,6 +196,8 @@ async function testTemplateHandlers() {
     getElement('tplPdfDrop').listeners.drop({ preventDefault() {}, dataTransfer: { files: [{ type: 'image/png', size: 26 * 1024 * 1024 }] } });
     equal(snapshot(), fieldIds.map(() => ''), 'failed oversize upload also clears previous person');
     equal(readFiles.length, readCount, 'oversize template is rejected before invoking shared reader');
+    equal(loadedScripts, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'], 'pdf.js, Tesseract and the reader are loaded with the first document, once');
+    assert(scriptsAtRead.length > 3 && scriptsAtRead.every(count => count === 3), 'every document is read after the reader scripts have loaded');
 
     const save = () => getElement('saveTemplateBtn').listeners.click();
     populate({ ...personA, iin: '' });

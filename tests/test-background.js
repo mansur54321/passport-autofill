@@ -197,6 +197,28 @@ async function run() {
     }] });
     assert.strictEqual(app.storage.fillHistory[0].name, 'D*** S***', 'existing history is migrated on worker start');
 
+    // A spreadsheet must see eight cells in every row, whatever the text and the date format of the locale.
+    app = loadBackground({ fillHistory: [
+        { timestamp: Date.now(), site: 'fstravel', name: 'DUMMY SARAH', passport: 'N11223344', iin: '900115499990', birthDate: '15.01.1990',
+            success: false, warnings: ['Check "IIN", birth date', 'two\nlines'] },
+        { timestamp: Date.now(), site: 'joinup', name: 'DUMMY SARAH', passport: 'N11223344', iin: '900115499990', birthDate: '15.01.1990', success: true, warnings: ['line one\nline two'] }
+    ] });
+    const csvRows = [];
+    (await app.message({ action: 'exportCSV' })).csv.replace(/^\uFEFF/, '').replace(/(?:"((?:[^"]|"")*)"|([^",\n]*))(,|\n|$)/g, function(all, quoted, plain, end, offset, text) {
+        if (!csvRows.length || csvRows.at(-1).done) csvRows.push({ cells: [] });
+        csvRows.at(-1).cells.push(quoted === undefined ? plain : quoted.replace(/""/g, '"'));
+        csvRows.at(-1).done = end !== ',';
+        return all;
+    });
+    const csvTable = csvRows.map(row => row.cells).filter(cells => cells.join('') !== '');
+    assert.deepStrictEqual(csvTable.map(cells => cells.length), [8, 8, 8], 'every CSV row has the eight cells of the header');
+    assert.deepStrictEqual(csvTable[0], ['Date', 'Site', 'Name', 'Passport', 'IIN', 'BirthDate', 'Success', 'Warnings']);
+    assert.deepStrictEqual(csvTable[1].slice(1), ['fstravel', 'D*** S***', '*****3344', '********9990', '**.**.1990', 'NO', 'Check "IIN", birth date; two\nlines'],
+        'commas, quotes and line breaks of a warning stay inside its cell');
+    assert.deepStrictEqual(csvTable[1][0], new Date(app.storage.fillHistory[0].timestamp).toLocaleString(), 'the date keeps its comma and stays one cell');
+    assert.deepStrictEqual(csvTable[2].slice(1), ['joinup', 'D*** S***', '*****3344', '********9990', '**.**.1990', 'YES', 'line one\nline two'],
+        'a line break alone is enough to quote the cell');
+
     const oldTimestamp = Date.now() - 31 * 24 * 60 * 60 * 1000;
     app = loadBackground({ fillHistory: [{ timestamp: oldTimestamp, name: 'Old Name', passport: 'N00000000', iin: '000000000000' }] });
     await app.message({ action: 'logFillOperation', data: {

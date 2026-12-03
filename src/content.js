@@ -26,7 +26,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     let pageRates = {};
     let operatorRates = {};
     let extractedPageRates = null;
-    let selectedRateSource = 'auto';
     let previewModal = null;
     let formDetected = false;
     let autoLoginTried = false;
@@ -1823,10 +1822,9 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         }
     };
 
-    chrome.storage.local.get(['currencyRates', 'operatorRates', 'rateSource'], function(result) {
+    chrome.storage.local.get(['currencyRates', 'operatorRates'], function(result) {
         pageRates = result.currencyRates || {};
         operatorRates = result.operatorRates || {};
-        selectedRateSource = result.rateSource || 'auto';
         initPriceWidget();
         CurrencyConverter.init();
         const source = currentOperatorSource();
@@ -1841,10 +1839,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     });
     if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function(changes, area) {
         if (area !== 'local') return;
-        if (changes.rateSource) {
-            selectedRateSource = changes.rateSource.newValue || 'auto';
-            debouncedInit();
-        }
         if (changes.currencyRates) {
             pageRates = changes.currencyRates.newValue || {};
         }

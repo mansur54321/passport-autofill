@@ -178,7 +178,7 @@ assertEqual(missingKeys.length, 0, 'all RU keys exist in EN' + (missingKeys.leng
 // popup.html references
 console.log('\n=== popup.html ===');
 const popupHtml = fs.readFileSync(path.join(SRC, 'popup.html'), 'utf8');
-assert(popupHtml.includes('lib/pdf.min.js'), 'popup.html references lib/pdf.min.js');
+assert(!/lib\/(?:pdf|tesseract|document-reader)/.test(popupHtml), 'popup.html does not load pdf.js or Tesseract when it opens');
 assert(popupHtml.includes('i18n.js'), 'popup.html references i18n.js');
 assert(popupHtml.includes('passport-parser.js'), 'popup.html references passport-parser.js');
 assert(popupHtml.includes('popup.js'), 'popup.html references popup.js');

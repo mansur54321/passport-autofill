@@ -44,13 +44,19 @@ const Utils = (function() {
         });
     }
 
-    function tryCatch(fn, fallback = null) {
-        try {
-            return fn();
-        } catch (e) {
-            console.error('[PassportAutoFill] Error:', e);
-            return fallback;
-        }
+    // Adds the scripts to the page one after another: for libraries a page needs only on demand.
+    function loadScripts(doc, sources) {
+        return sources.reduce(function(loaded, src) {
+            return loaded.then(function() {
+                return new Promise(function(resolve, reject) {
+                    const script = doc.createElement('script');
+                    script.src = src;
+                    script.onload = resolve;
+                    script.onerror = function() { reject(new Error('Cannot load ' + src)); };
+                    doc.head.appendChild(script);
+                });
+            });
+        }, Promise.resolve());
     }
 
     function parseDecimal(value) {
@@ -209,7 +215,7 @@ const Utils = (function() {
         $,
         $$,
         escapeHtml,
-        tryCatch,
+        loadScripts,
         parseDecimal,
         parsePrice,
         rateDate,

@@ -426,17 +426,8 @@ if (typeof importScripts === 'function') {
     function loadParserScripts() {
         if (typeof DocumentReader !== 'undefined') return Promise.resolve('background');
         if (typeof document === 'undefined') return Promise.reject(new Error('Document parser is unavailable'));
-        return ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'].reduce(function(loaded, src) {
-            return loaded.then(function() {
-                return new Promise(function(resolve, reject) {
-                    const script = document.createElement('script');
-                    script.src = src;
-                    script.onload = resolve;
-                    script.onerror = function() { reject(new Error('Cannot load ' + src)); };
-                    document.head.appendChild(script);
-                });
-            });
-        }, Promise.resolve()).then(function() { return 'background'; });
+        return Utils.loadScripts(document, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'])
+            .then(function() { return 'background'; });
     }
 
     // Concurrent drops share one start: Chrome allows a single offscreen document.
@@ -685,10 +676,8 @@ if (typeof importScripts === 'function') {
                 const history = res.fillHistory || [];
                 let csv = '\uFEFFDate,Site,Name,Passport,IIN,BirthDate,Success,Warnings\n';
                 history.forEach(function(h) {
-                    const date = new Date(h.timestamp).toLocaleString();
-                    const name = (h.name || '').replace(/,/g, ';');
-                    const warnings = (h.warnings || []).join('; ').replace(/,/g, ';');
-                    csv += [date, h.site || '', name, h.passport || '', h.iin || '', h.birthDate || '', h.success ? 'YES' : 'NO', warnings].join(',') + '\n';
+                    csv += [new Date(h.timestamp).toLocaleString(), h.site || '', h.name || '', h.passport || '', h.iin || '',
+                        h.birthDate || '', h.success ? 'YES' : 'NO', (h.warnings || []).join('; ')].map(csvCell).join(',') + '\n';
                 });
                 sendResponse({ csv: csv });
             });
@@ -742,6 +731,12 @@ if (typeof importScripts === 'function') {
             chrome.storage.local.set({ fillHistory: history });
             log('Operation logged for ' + data.site);
         });
+    }
+
+    // RFC 4180: a cell with a comma, a quote or a line break is quoted, quotes inside are doubled.
+    function csvCell(value) {
+        const text = String(value);
+        return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
     }
 
     function maskWords(value) {
