@@ -50,12 +50,14 @@ try {
     assert(!!manifest.action, 'has action');
     assert(!!manifest.permissions, 'has permissions');
     assert(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"), 'extension CSP allows local Tesseract WASM');
-    assert(manifest.host_permissions.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan domain is permitted');
-    assert(manifest.host_permissions.includes('*://*.fstravel.by/*'), 'FUN&SUN Belarus domain is permitted');
+    assert(manifest.host_permissions.includes('https://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan domain is permitted');
+    assert(manifest.host_permissions.includes('https://*.fstravel.by/*'), 'FUN&SUN Belarus domain is permitted');
+    assert(manifest.host_permissions.concat(manifest.optional_permissions, manifest.content_scripts[0].matches).every(function(pattern) { return pattern.startsWith('https://'); }),
+        'only https addresses are requested: no http and no local files');
     assert(!manifest.content_scripts[0].js.some(function(file) { return /pdf|tesseract|document-reader/.test(file); }), 'operator pages get no pdf.js, Tesseract or document reader');
     assert(manifest.content_scripts[0].js.includes('i18n.js'), 'i18n.js in content scripts');
     assert(manifest.content_scripts[0].js.includes('passport-parser.js'), 'passport-parser.js in content scripts');
-    assert(manifest.content_scripts[0].matches.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan receives content script');
+    assert(manifest.content_scripts[0].matches.includes('https://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan receives content script');
     assert(manifest.content_scripts[0].all_frames === true, 'content script reaches operator form iframes');
 } catch(e) {
     failed++;

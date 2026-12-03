@@ -233,19 +233,19 @@ if (typeof importScripts === 'function') {
     /* ==================== DYNAMIC DOMAIN INJECTION ==================== */
 
     const DEFAULT_DOMAINS = [
-        { pattern: '*://*.fstravel.asia/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.com/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.kz/*', siteId: 'fstravel' },
-        { pattern: '*://*.fstravel.by/*', siteId: 'fstravel' },
-        { pattern: '*://*.kompastour.kz/*', siteId: 'kompastour' },
-        { pattern: '*://*.kompastour.com/*', siteId: 'kompastour' },
-        { pattern: '*://*.kazunion.com/*', siteId: 'kazunion' },
-        { pattern: '*://*.joinup.kz/*', siteId: 'joinup' },
-        { pattern: '*://*.anextour.kz/*', siteId: 'anex' },
-        { pattern: '*://*.selfietravel.kz/*', siteId: 'selfie' },
-        { pattern: '*://*.pegast.asia/*', siteId: 'pegast' },
-        { pattern: '*://*.sanat.kz/*', siteId: 'sanat' },
-        { pattern: '*://*.abktourism.kz/*', siteId: 'abk' }
+        { pattern: 'https://*.fstravel.asia/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.com/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.kz/*', siteId: 'fstravel' },
+        { pattern: 'https://*.fstravel.by/*', siteId: 'fstravel' },
+        { pattern: 'https://*.kompastour.kz/*', siteId: 'kompastour' },
+        { pattern: 'https://*.kompastour.com/*', siteId: 'kompastour' },
+        { pattern: 'https://*.kazunion.com/*', siteId: 'kazunion' },
+        { pattern: 'https://*.joinup.kz/*', siteId: 'joinup' },
+        { pattern: 'https://*.anextour.kz/*', siteId: 'anex' },
+        { pattern: 'https://*.selfietravel.kz/*', siteId: 'selfie' },
+        { pattern: 'https://*.pegast.asia/*', siteId: 'pegast' },
+        { pattern: 'https://*.sanat.kz/*', siteId: 'sanat' },
+        { pattern: 'https://*.abktourism.kz/*', siteId: 'abk' }
     ];
 
     function getCustomDomains(callback) {
@@ -262,13 +262,14 @@ if (typeof importScripts === 'function') {
 
     function validateDomainPattern(pattern) {
         if (typeof pattern !== 'string') return { valid: false, error: 'Invalid pattern' };
-        var match = pattern.trim().toLowerCase().match(/^\*:\/\/(\*\.)?([^/*?]+)\/\*$/);
-        if (!match) return { valid: false, error: 'Use *://*.example.com/* format' };
+        // Addresses saved by older versions start with *:// and now mean https as well.
+        var match = pattern.trim().toLowerCase().match(/^(?:\*|https):\/\/(\*\.)?([^/*?]+)\/\*$/);
+        if (!match) return { valid: false, error: 'Use https://*.example.com/* format' };
         var hostname = match[2];
         if (hostname.length > 253 || hostname.includes('..') || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) {
             return { valid: false, error: 'Invalid hostname' };
         }
-        var normalized = '*://' + (match[1] || '') + hostname + '/*';
+        var normalized = 'https://' + (match[1] || '') + hostname + '/*';
         return { valid: true, pattern: normalized, origin: normalized, hostname: hostname, subdomains: !!match[1] };
     }
 
@@ -277,7 +278,7 @@ if (typeof importScripts === 'function') {
         if (!rule.valid) return false;
         try {
             var parsed = new URL(url);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+            if (parsed.protocol !== 'https:') return false;
             var hostname = parsed.hostname.toLowerCase();
             return hostname === rule.hostname || (rule.subdomains && hostname.endsWith('.' + rule.hostname));
         } catch (e) {
@@ -692,27 +693,6 @@ if (typeof importScripts === 'function') {
                 sendResponse({ csv: csv });
             });
             return true;
-        }
-
-        if (message.action === 'importSettings') {
-            try {
-                const imported = message.settings;
-                if (!imported || !imported.data || typeof imported.data !== 'object' || Array.isArray(imported.data)) {
-                    sendResponse({ success: false, error: 'Invalid format' });
-                    return false;
-                }
-                var safeImport = {};
-                if (imported.data.language === 'ru' || imported.data.language === 'en') safeImport.language = imported.data.language;
-                if (typeof imported.data.autoFill === 'boolean') safeImport.autoFill = imported.data.autoFill;
-                if (Object.prototype.hasOwnProperty.call(RATE_SOURCES, imported.data.rateSource)) safeImport.rateSource = imported.data.rateSource;
-                chrome.storage.local.set(safeImport, function() {
-                    sendResponse({ success: true });
-                });
-                return true;
-            } catch (e) {
-                sendResponse({ success: false, error: e.message });
-                return false;
-            }
         }
 
         if (message.action === 'requestOptionalPermission') {

@@ -268,6 +268,7 @@
 
     .import-export-row { display: flex; gap: 6px; margin-top: 8px; }
     .import-export-row button { flex: 1; }
+    .import-summary { font-size: 11px; line-height: 1.6; margin-top: 8px; padding: 7px 11px; white-space: pre-line; background: var(--foam); border: 1px solid var(--border); border-radius: var(--r); }
 
     .rate-source-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
     .rate-source-row select { flex: 1; font-size: 11px; }
@@ -347,10 +348,17 @@
       <button id="importBtn" class="secondary" data-i18n="import_settings">Импорт</button>
       <button id="exportCsvBtn" class="secondary" data-i18n="export_csv">CSV</button>
     </div>
+    <div id="importConfirm" hidden>
+      <div id="importSummary" class="import-summary"></div>
+      <div class="import-export-row">
+        <button id="importApplyBtn" data-i18n="import_apply">Применить</button>
+        <button id="importCancelBtn" class="secondary" data-i18n="import_cancel">Отмена</button>
+      </div>
+    </div>
     <div class="section-title" data-i18n="supported_domains">Домены</div>
     <div id="domainList"></div>
     <div class="add-domain-row">
-      <input type="text" id="newDomainPattern" placeholder="*://*.example.com/*">
+      <input type="text" id="newDomainPattern" placeholder="https://*.example.com/*">
       <select id="newDomainSite">
         <option value="fstravel">Fstravel</option>
         <option value="kompastour">Kompastour</option>

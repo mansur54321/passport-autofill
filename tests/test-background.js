@@ -91,30 +91,36 @@ loadBackground.queriedTabs = [];
 async function run() {
     let app = loadBackground();
     assert.strictEqual((await app.message({ action: 'getCurrencyRates' })).USD, undefined, 'new installs never receive fabricated USD504 defaults');
-    let response = await app.message({ action: 'validateDomain', pattern: '*://*.example.com/*' });
+    let response = await app.message({ action: 'validateDomain', pattern: 'https://*.example.com/*' });
     assert.strictEqual(response.valid, true);
-    assert.strictEqual(response.pattern, '*://*.example.com/*');
-    assert.strictEqual(response.origin, '*://*.example.com/*');
+    assert.strictEqual(response.pattern, 'https://*.example.com/*');
+    assert.strictEqual(response.origin, 'https://*.example.com/*');
+    assert.strictEqual((await app.message({ action: 'validateDomain', pattern: '*://*.example.com/*' })).origin, 'https://*.example.com/*', 'an address without a scheme asks for https only');
+    for (const pattern of ['http://*.example.com/*', 'file://*/*', '*://*/*', 'https://*/*']) {
+        assert.strictEqual((await app.message({ action: 'validateDomain', pattern })).valid, false, pattern + ' cannot be added');
+    }
     assert.strictEqual((await app.message({ action: 'validateDomain', pattern: '*://example.com.evil[/*' })).valid, false);
     assert.strictEqual((await app.message({ action: 'requestOptionalPermission', origin: '*://evil[/*' })).granted, false);
 
-    response = await app.message({ action: 'addDomain', domain: { pattern: '*://*.example.com/*', siteId: 'fstravel' } });
+    response = await app.message({ action: 'addDomain', domain: { pattern: 'https://*.example.com/*', siteId: 'fstravel' } });
     assert.strictEqual(response.success, false);
     assert.strictEqual(response.code, 'permission_required');
-    assert.strictEqual(response.origin, '*://*.example.com/*');
+    assert.strictEqual(response.origin, 'https://*.example.com/*');
     assert.strictEqual(app.storage.customDomains, undefined);
 
     loadBackground.permissionGranted = true;
     app = loadBackground();
-    response = await app.message({ action: 'addDomain', domain: { pattern: '*://*.example.com/*', siteId: 'fstravel' } });
+    response = await app.message({ action: 'addDomain', domain: { pattern: 'https://*.example.com/*', siteId: 'fstravel' } });
     assert.strictEqual(response.success, true);
-    assert.strictEqual(JSON.stringify(app.storage.customDomains), JSON.stringify([{ pattern: '*://*.example.com/*', siteId: 'fstravel' }]));
+    assert.strictEqual(JSON.stringify(app.storage.customDomains), JSON.stringify([{ pattern: 'https://*.example.com/*', siteId: 'fstravel' }]));
 
     app = loadBackground({ customDomains: [{ pattern: '*://*.example.com/*', siteId: 'fstravel' }] });
     app.events.tabUpdated.fire(1, { status: 'complete' }, { url: 'https://example.com.evil/path' });
     assert.strictEqual(app.sent.length, 0, 'wildcard domain must not match hostname suffix attacks');
     app.events.tabUpdated.fire(2, { status: 'complete' }, { url: 'https://sub.example.com/path' });
     assert.strictEqual(app.sent.length, 1, 'valid subdomain should match');
+    app.events.tabUpdated.fire(3, { status: 'complete' }, { url: 'http://sub.example.com/path' });
+    assert.strictEqual(app.sent.length, 1, 'an address saved by an older version does not reach http pages');
 
     app = loadBackground();
     for (const url of [
@@ -124,6 +130,8 @@ async function run() {
         'https://b2b.fstravel.by/bron'
     ]) app.events.tabUpdated.fire(1, { status: 'complete' }, { url });
     assert.strictEqual(app.sent.length, 4, 'all Fstravel and FUN&SUN B2B domains are recognized');
+    app.events.tabUpdated.fire(1, { status: 'complete' }, { url: 'http://b2b.fstravel.kz/bron' });
+    assert.strictEqual(app.sent.length, 4, 'operator page opened over http is left alone');
 
     app = loadBackground();
     app.events.tabUpdated.fire(7, { url: 'https://b2b.fstravel.kz/bron' }, { url: 'https://b2b.fstravel.kz/bron' });
@@ -180,8 +188,8 @@ async function run() {
         language: 'en', autoFill: true, defaultEmail: 'owner@example.com', operatorCreds: { password: 'secret' },
         touristTemplates: [{ iin: '900115499990' }], customDomains: [{ pattern: '*://*.example.com/*', siteId: 'fstravel' }]
     } } });
-    assert.strictEqual(response.success, true);
-    assert.deepStrictEqual(Object.keys(app.storage).sort(), ['autoFill', 'language']);
+    assert.strictEqual(response, undefined);
+    assert.deepStrictEqual(Object.keys(app.storage), [], 'settings cannot be imported by a message, without the confirmation in the popup');
 
     app = loadBackground({ fillHistory: [{
         timestamp: Date.now(), site: 'fstravel', name: 'DUMMY SARAH', passport: 'N11223344',
@@ -421,8 +429,8 @@ async function run() {
         assert.strictEqual(manifest.content_scripts[0].all_frames, true);
         assert(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"));
     }
-    assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['*://*/*']);
-    assert.deepStrictEqual(firefoxManifest.optional_permissions, ['*://*/*']);
+    assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*']);
+    assert.deepStrictEqual(firefoxManifest.optional_permissions, ['https://*/*']);
     for (const build of ['chrome', 'firefox']) {
         assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/worker.min.js')));
         assert(fs.existsSync(path.join(ROOT, 'dist', build, 'lib/tesseract/tesseract-core.wasm.js')));

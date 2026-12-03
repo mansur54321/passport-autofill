@@ -14,6 +14,7 @@ const FIXTURES = path.join(__dirname, 'fixtures');
 const HOST = 'online.joinup.kz';
 const DOCUMENT = { surname: 'TESTOVA', name: 'ANNA', number: 'N12345678', iin: '900115400006', birth: '15.01.1990', valid: '26.02.2033' };
 const BIG_FILE_BYTES = 24 * 1024 * 1024; // just under the 25 MB limit of the extension
+const ACCOUNT = { login: 'agent', password: 'synthetic-pass' };
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -33,6 +34,11 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Booking form stand-in<
 <h3>Local test page, not an operator site</h3>${[1, 2, 3].map(tourist).join('')}
 <div class="CLAIMPRICE">1000 USD</div>`;
 
+// The stand-in refuses every password: the form simply comes back, as it does after a wrong one.
+const LOGIN_PAGE = `<!doctype html><meta charset="utf-8"><title>Login form stand-in</title>
+<h3>Local test page, not an operator site</h3>
+<form method="post" action="/login"><input id="login" name="login"><input id="password" name="password" type="password"><button type="submit">Log in</button></form>`;
+
 function buildExtension() {
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build.js')], { stdio: 'ignore' });
 }
@@ -47,8 +53,19 @@ async function startSite() {
     const photo = fs.readFileSync(path.join(FIXTURES, 'doc.jpg'));
     const bigPhoto = Buffer.concat([photo, Buffer.alloc(BIG_FILE_BYTES - photo.length)]); // decoders stop at the JPEG end marker
     const types = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg' };
+    const logins = [];
     const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
         const name = request.url.slice(1);
+        if (name === 'login' && request.method === 'POST') {
+            let body = '';
+            request.on('data', chunk => { body += chunk; });
+            request.on('end', () => { logins.push(body); response.writeHead(303, { Location: '/login' }); response.end(); });
+            return;
+        }
+        if (name === 'login') {
+            response.setHeader('Content-Type', 'text/html; charset=utf-8');
+            return response.end(LOGIN_PAGE);
+        }
         if (name === 'bron') {
             response.setHeader('Content-Type', 'text/html; charset=utf-8');
             return response.end(PAGE);
@@ -65,6 +82,7 @@ async function startSite() {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     return {
         origin: `https://${HOST}:${server.address().port}`,
+        logins,
         close() { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
     };
 }
@@ -89,6 +107,17 @@ async function chooseFile(selector, url, name) {
     const transfer = new DataTransfer();
     transfer.items.add(new File([blob], name, { type: blob.type }));
     const input = document.querySelector(selector);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'chosen';
+}
+
+// Runs inside the popup, for the same reason.
+function chooseSettings(settings) {
+    document.querySelector('#importBtn').click();
+    const input = Array.from(document.querySelectorAll('input[type="file"][accept*="json"]')).pop();
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(settings)], 'settings.json', { type: 'application/json' }));
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return 'chosen';
@@ -196,6 +225,37 @@ async function runScenarios(driver, site) {
         tools = String(await driver.popup.evaluate(`document.querySelector('#tools').innerText`));
     }
     check('popup reads a photo on the Tools tab', tools.includes(DOCUMENT.surname) && tools.includes(DOCUMENT.number), tools.replace(/\s+/g, ' ').slice(0, 200));
+
+    const stored = async () => JSON.parse(await driver.popup.evaluate(`new Promise(resolve => chrome.storage.local.get(null, all => resolve(JSON.stringify(all))))`));
+    await driver.popup.evaluate(`new Promise(resolve => chrome.storage.local.set(${JSON.stringify({ operatorCreds: { joinup: [ACCOUNT] } })}, () => resolve('saved')))`);
+    const open = action => driver.evaluate(`(() => { setTimeout(() => ${action}, 50); return 'leaving'; })()`);
+    await open(`location.assign('/login')`);
+    for (let tick = 0; tick < 40 && !site.logins.length; tick++) await sleep(500);
+    await sleep(3000); // the refused form is back by now
+    for (let reload = 0; reload < 2; reload++) {
+        await open('location.reload()');
+        await sleep(3000);
+    }
+    const entered = await driver.evaluate(`location.pathname + ' ' + document.querySelector('#login').value + '/' + document.querySelector('#password').value`);
+    check('saved account is entered once and not again when the form comes back', JSON.stringify(site.logins) === JSON.stringify(['login=' + ACCOUNT.login + '&password=' + ACCOUNT.password]) &&
+        entered === '/login /', JSON.stringify([site.logins, entered]));
+
+    const before = await stored();
+    await driver.popup.evaluate(`(${chooseSettings})(${JSON.stringify({ data: { autoFill: !before.autoFill, defaultEmail: 'import@example.com', operatorCreds: {} } })})`);
+    const confirmation = () => driver.popup.evaluate(`document.querySelector('#importConfirm').hidden ? '' : document.querySelector('#importSummary').textContent`);
+    let asked = '';
+    for (let tick = 0; tick < 20 && !asked; tick++) {
+        await sleep(250);
+        asked = String(await confirmation());
+    }
+    const untouched = await stored();
+    check('settings file is shown for confirmation and saves nothing by itself', asked.includes('import@example.com') &&
+        untouched.autoFill === before.autoFill && untouched.defaultEmail === before.defaultEmail, JSON.stringify([asked, untouched.autoFill, untouched.defaultEmail]));
+    await driver.popup.evaluate(`document.querySelector('#importApplyBtn').click()`);
+    await sleep(1000);
+    const after = await stored();
+    check('Apply saves the settings and leaves the saved accounts alone', after.autoFill === !before.autoFill && after.defaultEmail === 'import@example.com' &&
+        JSON.stringify(after.operatorCreds) === JSON.stringify(before.operatorCreds) && await confirmation() === '', JSON.stringify([after.autoFill, after.defaultEmail]));
 
     console.log(failed ? driver.name + ': ' + failed + ' check(s) failed' : driver.name + ': all checks passed');
     return failed;

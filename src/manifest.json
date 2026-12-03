@@ -8,25 +8,24 @@
   },
   "permissions": ["activeTab", "storage", "scripting", "alarms", "notifications", "webNavigation"],
   "host_permissions": [
-    "*://*.fstravel.asia/*",
-    "*://*.fstravel.com/*",
-    "*://*.fstravel.kz/*",
-    "*://*.fstravel.by/*",
-    "*://*.kompastour.kz/*",
-    "*://*.kompastour.com/*",
-    "*://*.kazunion.com/*",
-    "*://*.joinup.kz/*",
-    "*://*.anextour.kz/*",
-    "*://*.selfietravel.kz/*",
-    "*://*.pegast.asia/*",
-    "*://*.sanat.kz/*",
-    "*://*.abktourism.kz/*",
+    "https://*.fstravel.asia/*",
+    "https://*.fstravel.com/*",
+    "https://*.fstravel.kz/*",
+    "https://*.fstravel.by/*",
+    "https://*.kompastour.kz/*",
+    "https://*.kompastour.com/*",
+    "https://*.kazunion.com/*",
+    "https://*.joinup.kz/*",
+    "https://*.anextour.kz/*",
+    "https://*.selfietravel.kz/*",
+    "https://*.pegast.asia/*",
+    "https://*.sanat.kz/*",
+    "https://*.abktourism.kz/*",
     "https://nationalbank.kz/*",
-    "file://*/*",
     "https://api.github.com/*"
   ],
   "optional_permissions": [
-    "*://*/*"
+    "https://*/*"
   ],
   "browser_specific_settings": {
     "gecko": {
@@ -44,20 +43,19 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.fstravel.asia/*",
-        "*://*.fstravel.com/*",
-        "*://*.fstravel.kz/*",
-        "*://*.fstravel.by/*",
-        "*://*.kompastour.kz/*",
-        "*://*.kompastour.com/*",
-        "*://*.kazunion.com/*",
-        "*://*.joinup.kz/*",
-        "*://*.anextour.kz/*",
-        "*://*.selfietravel.kz/*",
-        "*://*.pegast.asia/*",
-        "*://*.sanat.kz/*",
-        "*://*.abktourism.kz/*",
-        "file://*/*"
+        "https://*.fstravel.asia/*",
+        "https://*.fstravel.com/*",
+        "https://*.fstravel.kz/*",
+        "https://*.fstravel.by/*",
+        "https://*.kompastour.kz/*",
+        "https://*.kompastour.com/*",
+        "https://*.kazunion.com/*",
+        "https://*.joinup.kz/*",
+        "https://*.anextour.kz/*",
+        "https://*.selfietravel.kz/*",
+        "https://*.pegast.asia/*",
+        "https://*.sanat.kz/*",
+        "https://*.abktourism.kz/*"
       ],
       "js": ["lib/utils.js", "i18n.js", "passport-parser.js", "content.js"],
       "css": ["style.css"],

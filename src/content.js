@@ -53,15 +53,20 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         customSiteId = match ? match.siteId : null;
     });
 
-    function getOperatorKey() {
-        const host = window.location.hostname;
-        if (host.includes('kompastour')) return 'kompastour';
-        if (host.includes('kazunion')) return 'kazunion';
-        if (host.includes('joinup')) return 'joinup';
-        if (host.includes('anextour')) return 'anex';
-        if (host.includes('selfietravel')) return 'selfie';
-        if (host.includes('fstravel') || host.includes('funandsun')) return 'fstravel';
-        return null;
+    // Saved passwords go only to an operator's own https address or to one the user added for that operator.
+    function getOperatorKey(customDomains) {
+        if (window.location.protocol !== 'https:') return null;
+        const custom = (customDomains || []).find(domain => domain && matchesDomainPattern(window.location.href, domain.pattern));
+        return Utils.operatorSourceForUrl(window.location.href) || (custom ? custom.siteId : null);
+    }
+
+    // One automatic login per operator in five minutes: a form that comes straight back means the password was refused.
+    const AUTO_LOGIN_PAUSE = 5 * 60 * 1000;
+    function loginOnce(opKey, stamps, login) {
+        if (Math.abs(Date.now() - (stamps || {})[opKey]) < AUTO_LOGIN_PAUSE) return;
+        chrome.storage.local.set({ autoLoginAt: { ...stamps, [opKey]: Date.now() } }, function() {
+            if (!chrome.runtime.lastError) login();
+        });
     }
 
     function closeSamoPopup() {
@@ -77,10 +82,9 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             checkSessionTimeoutLogin();
             return;
         }
-        const opKey = getOperatorKey();
-        if (!opKey) return;
-
-        chrome.storage.local.get(['operatorCreds', 'activeAccount'], function(res) {
+        chrome.storage.local.get(['operatorCreds', 'activeAccount', 'customDomains', 'autoLoginAt'], function(res) {
+            const opKey = getOperatorKey(res.customDomains);
+            if (!opKey) return;
             const allCreds = res.operatorCreds || {};
             let opCreds = allCreds[opKey];
 
@@ -111,7 +115,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 const cred = opCreds[activeIdx] || opCreds[0];
                 if (cred) {
                     lastUsedCred = cred;
-                    doModalLogin(cred, logonModal);
+                    loginOnce(opKey, res.autoLoginAt, function() { doModalLogin(cred, logonModal); });
                 }
                 return;
             }
@@ -133,7 +137,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
             if (opCreds.length === 1) {
                 lastUsedCred = opCreds[0];
-                doLogin(opCreds[0]);
+                loginOnce(opKey, res.autoLoginAt, function() { doLogin(opCreds[0]); });
                 return;
             }
 
@@ -152,25 +156,19 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         if (!loginInput || !passInput) return;
         if (loginInput.value.length > 0) return;
 
-        if (lastUsedCred) {
-            doModalLogin(lastUsedCred, logonModal);
-            return;
-        }
-
-        const opKey = getOperatorKey();
-        if (!opKey) return;
-
-        chrome.storage.local.get(['operatorCreds', 'activeAccount'], function(res) {
+        chrome.storage.local.get(['operatorCreds', 'activeAccount', 'customDomains', 'autoLoginAt'], function(res) {
+            const opKey = getOperatorKey(res.customDomains);
+            if (!opKey) return;
             const allCreds = res.operatorCreds || {};
             let opCreds = allCreds[opKey];
-            if (!opCreds || opCreds.length === 0) return;
+            if (!lastUsedCred && (!opCreds || opCreds.length === 0)) return;
 
             const activeIdx = res.activeAccount && res.activeAccount[opKey] != null
                 ? res.activeAccount[opKey] : 0;
-            const cred = opCreds[activeIdx] || opCreds[0];
+            const cred = lastUsedCred || opCreds[activeIdx] || opCreds[0];
             if (cred) {
                 lastUsedCred = cred;
-                doModalLogin(cred, logonModal);
+                loginOnce(opKey, res.autoLoginAt, function() { doModalLogin(cred, logonModal); });
             }
         });
     }
@@ -1867,6 +1865,8 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         initDropZones,
         initPriceWidget,
         handlePdf,
-        fillFromTemplate
+        fillFromTemplate,
+        tryAutoLogin,
+        checkSessionTimeoutLogin
     };
 })();

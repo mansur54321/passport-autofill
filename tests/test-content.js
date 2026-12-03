@@ -320,6 +320,70 @@ context.Utils.sleep = function() {
     process.exitCode = 1;
 });
 
+// Autologin: every case gets a fresh login page and the real address matching.
+const realUtils = new Function('self', fs.readFileSync(path.join(SRC, 'lib/utils.js'), 'utf8') + '\nreturn self.Utils;')({});
+function loginPage(href, stored, options = {}) {
+    const input = () => ({ value: '', offsetParent: {}, dispatchEvent() {}, closest: () => null });
+    const fields = { '#login, input[name="login"]': input(), '#password, input[type="password"]': input() };
+    const logon = { offsetParent: {}, querySelector: selector => fields[selector] || null };
+    const page = {
+        readyState: 'loading', body: { appendChild() {} }, addEventListener() {}, querySelectorAll: () => [],
+        getElementById: id => options.modal && id === 'logonContainer' ? logon : null,
+        querySelector: selector => !options.modal && fields[selector] || null
+    };
+    const storage = structuredClone(stored);
+    const url = new URL(href);
+    const runtime = { ...context.chrome.runtime };
+    const sandbox = { ...context, document: page, URL, console: { ...console, log() {} },
+        window: { location: { hostname: url.hostname, href, pathname: url.pathname, protocol: url.protocol } },
+        chrome: { runtime, storage: { local: {
+            get(keys, callback) { callback(structuredClone(storage)); },
+            set(values, callback) {
+                if (options.storageFails) runtime.lastError = { message: 'Storage quota exceeded' };
+                else Object.assign(storage, structuredClone(values));
+                if (callback) callback();
+                runtime.lastError = null;
+            }
+        } } },
+        Utils: { ...context.Utils, $(selector, root) { return (root || page).querySelector(selector); }, operatorSourceForUrl: realUtils.operatorSourceForUrl }
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8'), sandbox);
+    sandbox.window.PassportAutoFill[options.timeout ? 'checkSessionTimeoutLogin' : 'tryAutoLogin']();
+    return { entered: fields['#login, input[name="login"]'].value + '/' + fields['#password, input[type="password"]'].value, storage };
+}
+const account = { operatorCreds: { joinup: [{ login: 'agent', password: 'synthetic' }] } };
+const minutesAgo = minutes => ({ ...account, autoLoginAt: { joinup: Date.now() - minutes * 60000 } });
+let attempt = loginPage('https://online.joinup.kz/login', account);
+assert(attempt.entered === 'agent/synthetic', 'saved account is entered on the operator login page');
+assert(Math.abs(Date.now() - (attempt.storage.autoLoginAt || {}).joinup) < 5000, 'the automatic login is remembered');
+assert(loginPage('http://online.joinup.kz/login', account).entered === '/', 'no password is entered over http');
+for (const href of ['https://online.joinup.kz.evil.test/login', 'https://notjoinup.kz/login', 'https://joinup.example.com/login', 'https://online.kazunion.com/login']) {
+    attempt = loginPage(href, account);
+    assert(attempt.entered === '/' && !attempt.storage.autoLoginAt, 'no JoinUp password is entered at ' + href);
+}
+for (const pattern of ['https://*.example.com/*', '*://*.example.com/*']) {
+    const added = { ...account, customDomains: [{ pattern, siteId: 'joinup' }] };
+    assert(loginPage('https://b2b.example.com/login', added).entered === 'agent/synthetic', 'address added by the user for JoinUp gets its account: ' + pattern);
+    assert(loginPage('http://b2b.example.com/login', added).entered === '/', 'but not over http: ' + pattern);
+    assert(loginPage('https://b2b.example.org/login', added).entered === '/', 'and not at another address: ' + pattern);
+}
+const recent = minutesAgo(1);
+attempt = loginPage('https://online.joinup.kz/login', recent);
+assert(attempt.entered === '/' && attempt.storage.autoLoginAt.joinup === recent.autoLoginAt.joinup, 'a login form that comes back within five minutes is not submitted again');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(-1)).entered === '/', 'a clock set back a little does not unlock the repeat');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(-60)).entered === 'agent/synthetic', 'a clock set back a lot does not switch the login off for good');
+assert(loginPage('https://online.joinup.kz/login', minutesAgo(6)).entered === 'agent/synthetic', 'after five minutes the account is entered again');
+attempt = loginPage('https://online.joinup.kz/login', { ...account, autoLoginAt: { kazunion: 1 } });
+assert(attempt.entered === 'agent/synthetic' && attempt.storage.autoLoginAt.kazunion === 1, 'the pause is kept per operator');
+assert(loginPage('https://online.joinup.kz/login', account, { storageFails: true }).entered === '/', 'no login that cannot be remembered');
+for (const timeout of [false, true]) {
+    assert(loginPage('https://online.joinup.kz/bron', account, { modal: true, timeout }).entered === 'agent/synthetic', 'session window gets the saved account');
+    assert(loginPage('https://online.joinup.kz/bron', minutesAgo(1), { modal: true, timeout }).entered === '/', 'session window that comes back is not submitted again');
+    assert(loginPage('http://online.joinup.kz/bron', account, { modal: true, timeout }).entered === '/', 'session window over http gets no password');
+}
+
 function fakeElement(value) {
     return {
         value,

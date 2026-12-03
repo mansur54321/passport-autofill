@@ -244,8 +244,11 @@ function testRateAndCredentialHandlers() {
         return elements.get(id);
     };
     let init;
-    const doc = { getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [],
-        createElement: () => ({ addEventListener() {} }), addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; } };
+    const created = [];
+    const doc = { getElementById: getElement, documentElement: getElement('root'), querySelectorAll: () => [], body: { appendChild() {} },
+        createElement: () => { created.push({ style: {}, listeners: {}, click() {}, addEventListener(event, listener) { this.listeners[event] = listener; } }); return created.at(-1); },
+        addEventListener(event, listener) { if (event === 'DOMContentLoaded') init = listener; } };
+    class FileReader { readAsText(file) { this.onload({ target: { result: file.text } }); } }
     const storage = { rateSource: 'nbkz' };
     const storageListeners = [];
     const sent = [];
@@ -279,9 +282,9 @@ function testRateAndCredentialHandlers() {
         }, onChanged: { addListener: listener => storageListeners.push(listener) } },
         tabs: { query: (query, callback) => callback(tabs), sendMessage(id, message, callback) { sent.push(message); pageRequests.push({ message, callback }); } }
     };
-    new Function('self', 'document', 'window', 'chrome', 'PassportParser', 'navigator', 't', 'setLang', 'setTimeout', 'clearTimeout', 'Utils', popupCode)(
+    new Function('self', 'document', 'window', 'chrome', 'PassportParser', 'navigator', 't', 'setLang', 'setTimeout', 'clearTimeout', 'Utils', 'FileReader', popupCode)(
         {}, doc, { matchMedia: () => ({ matches: false }) }, chrome, {}, {}, key => key, () => {},
-        (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; }, id => timers.delete(id), sharedUtils
+        (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; }, id => timers.delete(id), sharedUtils, FileReader
     );
     init();
     const selectSource = source => { getElement('rateSourceSelect').value = source; getElement('rateSourceSelect').listeners.change(); };
@@ -382,15 +385,50 @@ function testRateAndCredentialHandlers() {
     getElement('credOperator').value = 'joinup'; getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = '  synthetic password  ';
     getElement('saveCredBtn').listeners.click();
     equal(storage.operatorCreds.joinup[0].password, '  synthetic password  ', 'credential save preserves meaningful password whitespace');
+    storage.autoLoginAt = { joinup: 1 };
     equal(getElement('credPassword').value, '', 'new saved password is removed from input');
     getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = ' updated password ';
     getElement('saveCredBtn').listeners.click();
     equal(storage.operatorCreds.joinup[0].password, ' updated password ', 'existing account password updates exactly');
+    equal(storage.autoLoginAt, {}, 'a corrected password may be tried at once');
     equal(getElement('credPassword').value, '', 'updated password is also removed from input');
     setError = 'Storage quota exceeded'; getElement('credLogin').value = 'synthetic-account'; getElement('credPassword').value = 'not-saved';
     getElement('saveCredBtn').listeners.click();
     equal(getElement('msg').textContent, 'Storage quota exceeded', 'credential storage failure cannot report success');
     equal(storage.operatorCreds.joinup[0].password, ' updated password ', 'failed update preserves saved credentials');
+    setError = '';
+
+    console.log('\n=== Settings import asks first ===');
+    const importFile = settings => {
+        getElement('importBtn').listeners.click();
+        const input = created.at(-1);
+        input.files = [{ size: 100, text: JSON.stringify(settings) }];
+        input.listeners.change({ target: input });
+    };
+    const before = JSON.stringify(storage);
+    importFile({ data: { autoFill: true, defaultEmail: 'import@example.com', touristTemplates: [{ id: 'tpl_1', templateName: 'Tourist 1' }],
+        operatorCreds: { joinup: [{ login: 'x', password: 'y' }] } } });
+    equal(JSON.stringify(storage), before, 'a chosen file changes nothing by itself');
+    equal(getElement('importConfirm').hidden, false, 'the file contents are shown for confirmation');
+    equal(getElement('importSummary').textContent, 'import_confirm\nemail: import@example.com\nauto_fill: import_on\ntemplates: 1 — import_replaces', 'the confirmation names every setting the file changes');
+    getElement('importCancelBtn').listeners.click();
+    equal(getElement('importConfirm').hidden, true, 'Cancel closes the confirmation');
+    getElement('importApplyBtn').listeners.click();
+    equal(JSON.stringify(storage), before, 'a cancelled import cannot be applied afterwards');
+    importFile({ autoFill: false });
+    equal(getElement('importSummary').textContent, 'import_confirm\nauto_fill: import_off', 'turning autofill off is named as well');
+    importFile({ data: { autoFill: true, defaultEmail: 'import@example.com' } });
+    getElement('importApplyBtn').listeners.click();
+    assert(storage.autoFill === true && storage.defaultEmail === 'import@example.com', 'Apply saves the settings of the last chosen file');
+    equal(getElement('importConfirm').hidden, true, 'Apply closes the confirmation');
+    equal(getElement('msg').textContent, 'settings_imported', 'Apply reports the import');
+    const applied = JSON.stringify(storage);
+    importFile({ autoFill: false });
+    importFile({ customDomains: [{ pattern: 'https://*.example.com/*', siteId: 'anex' }], operatorCreds: {} });
+    equal(getElement('msg').textContent, 'import_empty', 'a file without settings is reported, not confirmed');
+    equal(getElement('importConfirm').hidden, true, 'and the file chosen before it is no longer on offer');
+    getElement('importApplyBtn').listeners.click();
+    equal(JSON.stringify(storage), applied, 'nor can it be applied');
 }
 
 testTemplateHandlers().then(testRateAndCredentialHandlers).catch(error => { failed++; console.error(error); }).finally(() => {
