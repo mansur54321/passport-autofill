@@ -180,6 +180,27 @@ context.Utils.sleep = function() {
     previewElements['#preview-iin'].value = '900115499990';
     previewModal.dispatch('input', previewElements['#preview-iin']);
     assert(previewElements['.fs-btn-fill'].disabled === false, 'correcting preview data enables Fill');
+    const summary = previewElements['.fs-validation-summary'];
+    const summaryIs = (element, level, text) => element.className === 'fs-validation-summary ' + level && element.textContent === text;
+    assert(summaryIs(summary, 'success', 'Data looks good'), 'clean confident data looks good');
+    for (const [label, extra] of [['OCR', { ocrUsed: true }], ['uncertain names', { requiresReview: true }],
+        ['extraction warning', { warnings: ['IIN not found'] }], ['extraction error', { errors: ['MRZ check digit validation failed'] }]]) {
+        const elements = { ...previewElements, '.fs-validation-summary': fakeElement(''), '.fs-btn-fill': { disabled: true } };
+        const modal = fakeModal(elements);
+        api.addModalInputListeners(modal, { ...previewData, ...extra });
+        modal.dispatch('input', elements['#preview-iin']);
+        assert(summaryIs(elements['.fs-validation-summary'], 'warning', 'Verify every field against the document') && elements['.fs-btn-fill'].disabled === false,
+            label + ' never reads as "looks good"');
+    }
+    const inTwoMonths = new Date(Date.now() + 60 * 86400000);
+    previewElements['#preview-valid'].value = String(inTwoMonths.getDate()).padStart(2, '0') + '.' + String(inTwoMonths.getMonth() + 1).padStart(2, '0') + '.' + inTwoMonths.getFullYear();
+    previewModal.dispatch('input', previewElements['#preview-valid']);
+    assert(summaryIs(summary, 'warning', 'validDate: Less than 6 months remaining'), 'a field warning is shown instead of "looks good"');
+    previewElements['#preview-valid'].value = previewData.validDate;
+    previewElements['#preview-surname'].value = '';
+    previewModal.dispatch('input', previewElements['#preview-surname']);
+    assert(summaryIs(summary, 'error', 'surname: Required field') && previewElements['.fs-btn-fill'].disabled === true, 'errors still block Fill');
+    previewElements['#preview-surname'].value = previewData.surname;
 
     const genderData = { ...previewData, iin: '900115499990', gender: '' };
     const genderElements = {

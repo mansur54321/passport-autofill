@@ -148,10 +148,14 @@ async function runScenarios(driver, site) {
     const loaded = await until(20, current => current.zones.length === 3);
     check('drop zones appear for the three tourists', loaded.done, JSON.stringify(loaded.current.zones));
 
-    await readsDocument('PDF with a text layer', 'text.pdf', 60);
-    await readsDocument('scanned PDF', 'scan.pdf', 120);
+    const textLayer = await readsDocument('PDF with a text layer', 'text.pdf', 60);
+    const scan = await readsDocument('scanned PDF', 'scan.pdf', 120);
+    check('only the text PDF is summed up as good data', textLayer.current.summary === 'Data looks good' && /^Verify every field/.test(scan.current.summary),
+        JSON.stringify([textLayer.current.summary, scan.current.summary]));
+    await readsDocument('scanned PDF turned sideways', 'scan-rot90.pdf', 120);
     await readsDocument('photo, PNG', 'doc.png', 120);
     await readsDocument('photo, JPEG', 'doc.jpg', 120);
+    await readsDocument('photo turned sideways', 'rot90.jpg', 120);
     await readsDocument('file of ' + Math.round(BIG_FILE_BYTES / 1048576) + ' MB', 'big.jpg', 180);
     if (driver.stopBackground) {
         let stopped;

@@ -983,11 +983,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     ${ocrWarningHtml}
                     ${data.requiresReview ? '<div class="fs-ocr-warning">Extraction is uncertain. Verify every field before filling.</div>' : ''}
                     ${[...(data.errors || []), ...(data.warnings || [])].length ? '<div class="fs-extraction-warnings">' + [...(data.errors || []), ...(data.warnings || [])].map(warning => Utils.escapeHtml(warning)).join('<br>') + '</div>' : ''}
-                    <div class="fs-validation-summary ${validation.isValid ? 'success' : 'error'}">
-                        <span class="fs-validation-icon">${validation.isValid ? '✓' : '!'}</span>
-                        <span>${validation.isValid ? 'Data looks good' : 'Please check highlighted fields'}</span>
-                        ${validation.warnings.length > 0 ? '<span class="fs-warnings-count">' + validation.warnings.length + ' warning(s)</span>' : ''}
-                    </div>
+                    <div class="fs-validation-summary"></div>
 
                     <div class="fs-data-grid">
                         <div class="fs-field-row"><label for="preview-documentType">Document Type</label><div class="fs-field-input">
@@ -1168,8 +1164,12 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
     function updateModalValidation(modal, data, validation) {
         const summary = Utils.$('.fs-validation-summary', modal);
         if (summary) {
-            summary.className = 'fs-validation-summary ' + (validation.isValid ? 'success' : 'error');
-            summary.textContent = validation.isValid ? 'Data looks good' : validation.warnings.join('; ');
+            // "Looks good" is only for a confident reading that raised nothing; valid fields alone do not make it one.
+            const uncertain = data.ocrUsed || data.requiresReview || (data.errors || []).length > 0 || (data.warnings || []).length > 0;
+            const level = !validation.isValid ? 'error' : uncertain || validation.warnings.length ? 'warning' : 'success';
+            summary.className = 'fs-validation-summary ' + level;
+            summary.textContent = level === 'success' ? 'Data looks good' :
+                validation.warnings.concat(level === 'warning' && uncertain ? 'Verify every field against the document' : []).join('; ');
         }
         const fields = {
             surname: 'surname', name: 'name', number: 'number', birthDate: 'birth',

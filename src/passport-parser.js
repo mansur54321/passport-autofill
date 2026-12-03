@@ -83,25 +83,21 @@ const PassportParser = (function() {
         return /^P[A-Z<][A-Z0-9<]{42}$/.test(line);
     }
 
+    // The lines that carry check digits are looked up on their own: OCR often garbles the
+    // names line of a document whose data line it reads correctly.
     function parseMRZ(text) {
-        const lines = text.split('\n').map(l => l.trim().toUpperCase()).filter(Boolean);
+        const raw = text.split('\n').map(l => l.trim()).filter(Boolean);
+        const lines = raw.map(line => line.toUpperCase());
+        const compact = lines.map(line => line.replace(/\s+/g, ''));
+        const namesLine = index => (raw[index] || '').replace(/\s+/g, ''); // keeps its case for parseNames
+        const printed = new Set(lines.filter(line => !line.includes('<')).join(' ').match(/\b[A-Z]{2,}\b/g) || []);
         let sawCandidate = false;
 
         for (let i = 0; i < lines.length; i++) {
-            if (isTD1Line(lines[i])) {
-                sawCandidate = true;
-                if (lines[i + 1] && lines[i + 1].length === 30 && lines[i + 2] && lines[i + 2].length === 30) {
-                    const parsed = parseTD1(lines[i], lines[i + 1], lines[i + 2]);
-                    if (parsed) return parsed;
-                }
-            }
-            if (isTD3Line(lines[i]) || lines[i].startsWith('P<')) {
-                sawCandidate = true;
-                if (lines[i].length === 44 && lines[i + 1] && lines[i + 1].length === 44) {
-                    const parsed = parseTD3(lines[i], lines[i + 1]);
-                    if (parsed) return parsed;
-                }
-            }
+            const parsed = parseTD1(compact[i], compact[i + 1] || '', namesLine(i + 2), printed) ||
+                parseTD3(namesLine(i - 1), compact[i], printed);
+            if (parsed) return parsed;
+            if (isTD1Line(lines[i]) || isTD3Line(lines[i]) || lines[i].startsWith('P<')) sawCandidate = true;
         }
 
         if (sawCandidate) return null;
@@ -131,12 +127,31 @@ const PassportParser = (function() {
         return String(sum % 10);
     }
 
-    function parseNames(value) {
-        const parts = value.split('<<');
-        return {
-            surname: (parts[0] || '').replace(/<+/g, ' ').trim(),
-            name: (parts[1] || '').replace(/<+/g, ' ').trim()
-        };
+    // The names zone has no check digit, and OCR reads its '<' filler as letters: lowercase ones
+    // (the zone itself has none) or K and L. printed: words of the visual zone, which show
+    // where a name ends and misread filler begins.
+    function parseNames(rawZone, length, printed) {
+        const zone = /[A-Z]/.test(rawZone) ? rawZone.replace(/[a-z]/g, '<') : rawZone.toUpperCase();
+        const parts = zone.split('<<');
+        if (parts.length < 2) return { surname: '', name: '', uncertain: true };
+        const surname = parts[0].replace(/<+/g, ' ').trim();
+        const given = [];
+        let uncertain = zone !== rawZone.toUpperCase() || zone.length !== length || !/^[A-Z<]+$/.test(zone) || /[^<]/.test(parts.slice(2).join(''));
+        for (const token of parts[1].split('<').filter(Boolean)) {
+            const prefixes = Array.from({ length: Math.max(0, token.length - 3) }, (_, index) => token.slice(0, token.length - 1 - index));
+            const stem = token.replace(/[KL]+$/, '');
+            const name = !/^[A-Z]+$/.test(token) ? '' : printed.has(token) ? token :
+                prefixes.find(prefix => printed.has(prefix) && !BLACKLIST_WORDS.includes(prefix)) ??
+                (token.length - stem.length > 2 || (!stem && given.length) ? stem : token);
+            if (name) given.push(name);
+            if (name !== token) {
+                uncertain = true;
+                break;
+            }
+        }
+        // Without given names the separator was probably misread and the surname holds both.
+        const readable = /^[A-Z ]+$/.test(surname) && given.length > 0;
+        return { surname: readable ? surname : '', name: given.join(' '), uncertain: uncertain || !readable };
     }
 
     function parseSex(value) {
@@ -157,27 +172,35 @@ const PassportParser = (function() {
             const names = values.filter(value => /^[A-Z]{2,}(?:[ '-][A-Z]{2,})*$/.test(value) && !value.split(' ').some(word => BLACKLIST_WORDS.includes(word)));
             if (names.length) result[field] = names[names.length - 1];
         }
+        // Labels printed side by side put both values on one line, surname first.
+        if (result.surname && result.surname === result.name && result.surname.includes(' ')) {
+            const words = result.surname.split(' ');
+            result.surname = words[0];
+            result.name = words.slice(1).join(' ');
+        }
         return result;
     }
 
-    function parseTD1(line1, line2, line3) {
-        if (mrzCheckDigit(line1.slice(5, 14)) !== line1[14] ||
+    function parseTD1(line1, line2, line3, printed) {
+        if (!isTD1Line(line1) || !/^[A-Z0-9<]{30}$/.test(line2) ||
+            mrzCheckDigit(line1.slice(5, 14)) !== line1[14] ||
             mrzCheckDigit(line2.slice(0, 6)) !== line2[6] ||
             mrzCheckDigit(line2.slice(8, 14)) !== line2[14] ||
             mrzCheckDigit(line1.slice(5, 30) + line2.slice(0, 7) + line2.slice(8, 15) + line2.slice(18, 29)) !== line2[29]) {
             return null;
         }
 
-        const names = parseNames(line3);
+        const names = parseNames(line3, 30, printed);
         const birthDate = formatMRZDate(line2.slice(0, 6), 'birth');
         const validDate = formatMRZDate(line2.slice(8, 14), 'expiry');
         const nationality = line2.slice(15, 18).replace(/</g, '');
         const iin = nationality === 'KAZ' ? parseIIN(line1.slice(15, 30)) : '';
-        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+        if (!birthDate || !validDate) return null;
 
         return {
             surname: names.surname,
             name: names.name,
+            ...(names.uncertain ? { namesUncertain: true } : {}),
             number: line1.slice(5, 14).replace(/<+$/, ''),
             documentType: 'identity',
             nationality: nationality === 'D' ? 'DEU' : nationality,
@@ -188,8 +211,9 @@ const PassportParser = (function() {
         };
     }
 
-    function parseTD3(line1, line2) {
-        if (mrzCheckDigit(line2.slice(0, 9)) !== line2[9] ||
+    function parseTD3(line1, line2, printed) {
+        if (!/^[A-Z0-9<]{44}$/.test(line2) ||
+            mrzCheckDigit(line2.slice(0, 9)) !== line2[9] ||
             mrzCheckDigit(line2.slice(13, 19)) !== line2[19] ||
             mrzCheckDigit(line2.slice(21, 27)) !== line2[27] ||
             (mrzCheckDigit(line2.slice(28, 42)) !== line2[42] && !(line2.slice(28, 42) === '<'.repeat(14) && line2[42] === '<')) ||
@@ -197,16 +221,17 @@ const PassportParser = (function() {
             return null;
         }
 
-        const names = parseNames(line1.slice(5));
+        const names = parseNames(/^P[A-Z<]/i.test(line1) ? line1.slice(5) : '', 39, printed);
         const birthDate = formatMRZDate(line2.slice(13, 19), 'birth');
         const validDate = formatMRZDate(line2.slice(21, 27), 'expiry');
         const nationality = line2.slice(10, 13).replace(/</g, '');
         const iin = nationality === 'KAZ' ? parseIIN(line2.slice(28, 42)) : '';
-        if (!names.surname || !names.name || !birthDate || !validDate) return null;
+        if (!birthDate || !validDate) return null;
 
         return {
             surname: names.surname,
             name: names.name,
+            ...(names.uncertain ? { namesUncertain: true } : {}),
             number: line2.slice(0, 9).replace(/<+$/, ''),
             documentType: 'passport',
             nationality: nationality === 'D' ? 'DEU' : nationality,
@@ -365,7 +390,7 @@ const PassportParser = (function() {
             data.isValid = false;
         }
         if (mrzData) {
-            data.requiresReview = !mrzData.documentType;
+            data.requiresReview = !mrzData.documentType || !!mrzData.namesUncertain;
             data.surname = mrzData.surname || data.surname;
             data.name = mrzData.name || data.name;
             data.number = mrzData.number || data.number;

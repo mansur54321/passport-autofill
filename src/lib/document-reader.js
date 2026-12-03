@@ -4,6 +4,8 @@
     const candidate = data => !!data.documentType && !!(data.number || (data.iin && data.birthDate));
     const complete = data => candidate(data) && data.isValid && !!data.nationality;
     const score = data => fields.filter(key => data[key]).length + (data.number ? 5 : 0) + (data.isValid ? 20 : 0) + (candidate(data) ? 10 : 0);
+    // Tesseract confidence of upright synthetic documents is 73-87, of rotated ones 29-58.
+    const UPRIGHT_CONFIDENCE = 65;
     const supportingPage = text => /BANK STATEMENT|ACCOUNT TRANSACTIONS|TO WHOM IT MAY CONCERN|ВЫПИСКА|СПРАВКА|ОПРОСНЫЙ ЛИСТ/i.test(text) &&
         !/PASSPORT|УДОСТОВЕРЕНИЕ\s+ЛИЧНОСТИ|IDENTITY\s+CARD|P</i.test(text);
 
@@ -105,24 +107,23 @@
                             await worker.reinitialize(language, 1);
                             workerLanguage = language;
                         }
-                        for (const psm of [3, 11]) {
-                            onProgress({ sourcePage, pageCount, stage: 'ocr', rotation: angle });
-                            await worker.setParameters({ tessedit_pageseg_mode: psm });
-                            const response = await worker.recognize(image);
-                            const recognized = response.data.text || '';
-                            const result = mergeText(text, recognized);
-                            if (score(result) > score(best)) best = result;
-                            const hasDocumentLabel = /PASSPORT|ПАСПОРТ|IDENTITY|УДОСТОВЕРЕНИЕ|<<|\bN\d{7,9}\b/i.test(recognized);
-                            if (recognized.length > 500 && !hasDocumentLabel) readableNonDocument = true;
-                            // A complete expired document needs correction, not more attempts at rotating readable text.
-                            const onlyExpiryError = candidate(best) && fields.filter(key => ['surname','name','number','birthDate','validDate','gender','nationality'].includes(key)).every(key => !!best[key]) &&
-                                best.errors.length === 0 && best.warnings.some(warning => /expired/i.test(warning)) &&
-                                best.warnings.every(warning => /expired|manual verification|IIN not found/i.test(warning));
-                            if (complete(best) || onlyExpiryError || (!candidate(best) && supportingPage(recognized))) {
-                                return { ...best, ocrUsed: true, requiresReview: true, sourcePage };
-                            }
+                        onProgress({ sourcePage, pageCount, stage: 'ocr', rotation: angle });
+                        const response = await worker.recognize(image);
+                        const recognized = response.data.text || '';
+                        const result = mergeText(text, recognized);
+                        if (score(result) > score(best)) best = result;
+                        const hasDocumentLabel = /PASSPORT|ПАСПОРТ|IDENTITY|УДОСТОВЕРЕНИЕ|<<|\bN\d{7,9}\b/i.test(recognized);
+                        // A sideways or upside-down page also yields plenty of characters, but with low confidence.
+                        if (recognized.length > 500 && !hasDocumentLabel && response.data.confidence >= UPRIGHT_CONFIDENCE) readableNonDocument = true;
+                        // A complete expired document needs correction, not more attempts at rotating readable text.
+                        const onlyExpiryError = candidate(best) && fields.filter(key => ['surname','name','number','birthDate','validDate','gender','nationality'].includes(key)).every(key => !!best[key]) &&
+                            best.errors.length === 0 && best.warnings.some(warning => /expired/i.test(warning)) &&
+                            best.warnings.every(warning => /expired|manual verification|IIN not found/i.test(warning));
+                        if (complete(best) || onlyExpiryError || (!candidate(best) && supportingPage(recognized))) {
+                            return { ...best, ocrUsed: true, requiresReview: true, sourcePage };
                         }
                     }
+                    // Readable text without a document: other rotations will not find one.
                     if (readableNonDocument && !candidate(best)) break;
                 } finally {
                     if (input !== source) input.width = input.height = 0;

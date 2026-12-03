@@ -349,3 +349,70 @@ test('malformed MRZ country does not overwrite explicit printed nationality', fu
     const unknown = PassportParser.parse(td3({nationality:'023',optional:'<<<<<<<<<<<<<<'}));
     assert.strictEqual(unknown.isValid, false, 'unrecoverable citizenship is not guessed from issuer');
 });
+
+// Synthetic document of tests/e2e/fixtures; the noisy lines below are what Tesseract returned for its scans.
+const DATA_LINE = 'N123456785KAZ9001158F3302266900115400006<<28';
+const VISUAL_ZONE = 'PASSPORT\nType / Tun Passport No. / Ne nacnopra\nP N12345678\nSurname / ®amumsa Given names / Uma\nTESTOVA ANNA\n';
+
+function assertFixtureDocument(parsed, label) {
+    assert.deepStrictEqual([parsed.surname, parsed.name, parsed.number, parsed.birthDate, parsed.validDate, parsed.iin, parsed.gender, parsed.nationality],
+        ['TESTOVA', 'ANNA', 'N12345678', '15.01.1990', '26.02.2033', '900115400006', '0', 'KAZ'], label);
+    assert.deepStrictEqual(parsed.errors, [], label);
+    assert.strictEqual(parsed.isValid, true, label);
+    assert.strictEqual(parsed.requiresReview, true, label);
+    assert(parsed.warnings.includes('Names require manual verification'), label);
+}
+
+test('checked MRZ data line is used although OCR garbled the names line', function() {
+    for (const namesLine of [
+        'P<KAZTESTOVA<<ANNAK<KKKLKLKLKLKLKLLLLLLKLKLKLLLLLLLLKL',
+        'P<KAZTESTOVA<<ANNAK<K<K<KKLLLLLLLKLLLLLLLLI LLL LLL',
+        'PcKAZTESTOVA<<ANNAc cece dee cde dedi deeded cvs',
+        'Р<КАХТЕ5ЗТОМА<<АММА<<<<<<<<<<<<<<<<<<<<<<<<<',
+        'P<KAZTE5TOVA<<ANNA<<<<<<<<<<<<<<<<<<<<<<<<<<'
+    ]) {
+        assertFixtureDocument(PassportParser.parse(VISUAL_ZONE + namesLine + '\n' + DATA_LINE), namesLine);
+    }
+    assertFixtureDocument(PassportParser.parse(VISUAL_ZONE + 'N12345678 5KAZ9001158F33022 66900115400006<<28'), 'data line with spaces and no names line');
+});
+
+test('clean MRZ names need no review and misread filler does', function() {
+    const clean = PassportParser.parse('PASSPORT\n' + 'P<KAZTESTOVA<<ANNA'.padEnd(44, '<') + '\n' + DATA_LINE);
+    assert.deepStrictEqual([clean.surname, clean.name, clean.requiresReview, clean.isValid], ['TESTOVA', 'ANNA', false, true]);
+
+    const names = line => {
+        const parsed = PassportParser.parseMRZ(line + '\n' + DATA_LINE);
+        return [parsed.surname, parsed.name, !!parsed.namesUncertain];
+    };
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNA'.padEnd(44, 'K')), ['TESTOVA', 'ANNA', true], 'filler read as K');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNA<K'.padEnd(44, '<')), ['TESTOVA', 'ANNA', true], 'lone K after the name');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNA<<<<<<<<<K'.padEnd(44, '<')), ['TESTOVA', 'ANNA', true], 'letter inside the filler');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNA<<<<<<<<'), ['TESTOVA', 'ANNA', true], 'short line');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNAc cece dee cde dedi deeded cvs'), ['TESTOVA', 'ANNA', true], 'filler read as lowercase letters');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<ANNA<<<<<<<c'.padEnd(44, '<')), ['TESTOVA', 'ANNA', true], 'one lowercase letter in a line of the right length');
+    assert.deepStrictEqual(names('ANNA\n' + 'P<KAZTESTOVA<<ANNACCECE'.padEnd(44, '<')), ['TESTOVA', 'ANNA', true], 'printed name ends before other misread filler');
+    assert.deepStrictEqual(names('p<kaztestova<<anna'.padEnd(44, '<')), ['TESTOVA', 'ANNA', false], 'line that is lowercase throughout');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<KIRILL'.padEnd(44, '<')), ['TESTOVA', 'KIRILL', false], 'name that ends with L');
+    assert.deepStrictEqual(names('P<KAZTESTOVA<<MALIK<KIRILL'.padEnd(44, '<')), ['TESTOVA', 'MALIK KIRILL', false], 'two names that end with K and L');
+    assert.deepStrictEqual(names('MALIK\n' + 'P<KAZTESTOVA<<MALIKK'.padEnd(44, '<')), ['TESTOVA', 'MALIK', true], 'printed name decides where the filler starts');
+    assert.deepStrictEqual(names('ANNAK\n' + 'P<KAZTESTOVA<<ANNAK'.padEnd(44, '<')), ['TESTOVA', 'ANNAK', false], 'printed name confirms a K ending');
+    assert.deepStrictEqual(names('P<KAZTESTOVAK<ANNA'.padEnd(44, '<')), ['', '', true], 'separator between surname and name is lost');
+    assert.strictEqual(names('PKAZTESTOVA<<ANNA'.padEnd(43, '<'))[2], true, 'line that lost a character');
+});
+
+test('identity card keeps its checked data when OCR garbled the names line', function() {
+    const [first, second] = td1('I').split('\n');
+    const parsed = PassportParser.parse('IDENTITY CARD\nSURNAME\nERIKSSON\nGIVEN NAMES\nANNA\n' + first + '\n' + second + '\nERIKSSON<<ANNAKKLKKKLLLLKKKLLKKK');
+    assert.deepStrictEqual([parsed.surname, parsed.name, parsed.number, parsed.birthDate, parsed.validDate, parsed.iin, parsed.documentType],
+        ['ERIKSSON', 'ANNA', 'D23145890', '15.01.1990', '19.06.2033', '900115499990', 'identity']);
+    assert.strictEqual(parsed.isValid, true);
+    assert.strictEqual(parsed.requiresReview, true);
+    assert.deepStrictEqual(parsed.errors, []);
+});
+
+test('names printed under side by side labels are split, surname first', function() {
+    const parsed = PassportParser.parse('PASSPORT\nSurname / Фамилия Given names / Имя\nTESTOVA ANNA MARIA\nN12345678\n900115400006\n15.01.1990\n26.02.2033');
+    assert.deepStrictEqual([parsed.surname, parsed.name, parsed.requiresReview], ['TESTOVA', 'ANNA MARIA', true]);
+    const stacked = PassportParser.parse('PASSPORT\nSURNAME\nVAN DAM\nGIVEN NAMES\nANNA\nN12345678\n900115400006\n15.01.1990\n26.02.2033');
+    assert.deepStrictEqual([stacked.surname, stacked.name], ['VAN DAM', 'ANNA'], 'separate labels keep a two-word surname');
+});
