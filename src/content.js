@@ -638,7 +638,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -673,7 +673,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -707,7 +707,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             } else if (files.length === 1) {
                 await handlePdf(files[0], index, div);
             } else {
-                await handleMultiplePdfs(files, div);
+                await handleMultiplePdfs(files, index, div);
             }
         });
 
@@ -726,14 +726,20 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             if (files.length === 1) {
                 await handlePdf(files[0], index, zoneElement);
             } else if (files.length > 1) {
-                await handleMultiplePdfs(files, zoneElement);
+                await handleMultiplePdfs(files, index, zoneElement);
             }
         });
         input.click();
     }
 
-    async function handleMultiplePdfs(files, triggerZone) {
-        const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+    // The tourist a document was dropped on and those after it.
+    function touristsFrom(index) {
+        const tourists = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
+        return tourists.slice(Math.max(0, tourists.findIndex(d => d.dataset.peopleinc === String(index))));
+    }
+
+    async function handleMultiplePdfs(files, touristIndex, triggerZone) {
+        const available = touristsFrom(touristIndex);
         if (!available.length) {
             updateZoneStatus(triggerZone, 'No tourists on page', 'red');
             return;
@@ -933,9 +939,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 }
             }
             if (result.records.length > 1) {
-                const available = Array.from(Utils.$$('div.tourist')).filter(d => d.dataset.peopleinc);
-                const start = available.findIndex(d => d.dataset.peopleinc === String(touristIndex));
-                showGroupFillModal(result.records.map(parsed => ({ parsed, file })), available.slice(Math.max(0, start)), zoneElement);
+                showGroupFillModal(result.records.map(parsed => ({ parsed, file })), touristsFrom(touristIndex), zoneElement);
                 return false;
             }
             const parsedData = result.records[0];
@@ -1283,31 +1287,30 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         updateZoneStatus(zoneElement, 'Filling...', 'orange');
         const values = {
             LASTNAME_LNAME: data.surname, FIRSTNAME_LNAME: data.name, BORN: data.birthDate,
-            PNUMBER: data.number, PGIVEN: data.issueDate, PVALID: data.validDate,
-            PGIVENORG: data.authority, INN: data.iin || '', EMAIL: data.email || '',
+            PNUMBER: data.number, PVALID: data.validDate, INN: data.iin || '',
             PSERIE: settings.forceKAZSeries && /^(KAZ|KZ)$/i.test(data.nationality) ? 'KAZ' : data.pserie || ''
         };
-        for (const [key, value] of Object.entries(values)) {
-            // Do not erase an operator/user value when the document has no issuance information.
-            if (['PGIVEN', 'PGIVENORG'].includes(key) && !value) continue;
-            setInputValue(index, key, value);
+        for (const [key, value] of Object.entries(values)) setInputValue(index, key, value);
+        // The document or the preview may lack these.
+        const optional = { PGIVEN: data.issueDate, PGIVENORG: data.authority, EMAIL: data.email, MOBILE: data.phone, PHONE: data.phone };
+        for (const [key, value] of Object.entries(optional)) setOptionalInputValue(index, key, value);
+        if (field('select', 'MALE') && !await fillSelectWithRetry(index, 'MALE', data.gender)) {
+            updateZoneStatus(zoneElement, 'Gender not available', 'red');
+            return false;
         }
-        for (const key of ['MOBILE', 'PHONE']) {
-            if (field('input', key)) setInputValue(index, key, data.phone || '');
-        }
-        if (field('select', 'MALE') && !await fillSelectWithRetry(index, 'MALE', data.gender)) return false;
 
         const mandatory = ['LASTNAME_LNAME', 'FIRSTNAME_LNAME', 'BORN', 'PNUMBER', 'PVALID'];
         const filled = mandatory.every(key => field('input', key)?.value === String(values[key]));
-        const contactsFilled = ['MOBILE', 'PHONE'].every(key => {
-            const input = field('input', key);
-            return !input || input.value === (data.phone || '');
-        });
+        // A form may lack these fields, and the page may have rewritten the ones it has.
+        const holds = (tag, key, value) => { const element = field(tag, key); return !element || element.value === String(value); };
+        const restFilled = holds('input', 'INN', values.INN) && holds('select', 'MALE', data.gender) && holds('select', 'HUMAN', humanValue) &&
+            (!data.issueDate || holds('input', 'PGIVEN', data.issueDate));
+        const contactsFilled = ['MOBILE', 'PHONE'].every(key => !data.phone || holds('input', key, data.phone));
         const countryValue = autoDetectNationality(index, data.nationality);
         const selectedCountry = field('select', 'NATIONALITY')?.value === countryValue;
         const docValue = autoDetectIdentityDoc(index, data.documentType || 'passport');
         const selectedDoc = field('select', 'IDENTITY_DOCUMENT')?.value === docValue;
-        if (!filled || !contactsFilled || !selectedCountry || !selectedDoc) {
+        if (!filled || !restFilled || !contactsFilled || !selectedCountry || !selectedDoc) {
             updateZoneStatus(zoneElement, 'Form changed; check fields before booking', 'red');
             return false;
         }
@@ -1439,6 +1442,16 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
         input.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+
+    // For a value the document or the preview may lack. An empty one only removes what an earlier
+    // fill wrote, so a field typed by the agent keeps its value.
+    const writtenByFill = new WeakMap();
+    function setOptionalInputValue(index, namePart, value) {
+        const input = Utils.$(`input[name*="[${index}][${namePart}]"]`);
+        if (!input || (!value && (!input.value || writtenByFill.get(input) !== input.value))) return;
+        setInputValue(index, namePart, value || '');
+        writtenByFill.set(input, input.value);
     }
 
     function setSelectValue(index, namePart, value) {

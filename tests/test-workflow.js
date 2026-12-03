@@ -93,6 +93,37 @@ async function scenario() {
         field('PNUMBER').value = 'UNCHANGED';
         check(await api.fillFromTemplate({ ...template, nationality: 'JPN' }, '1', null) === false, 'missing nationality aborts');
         check(field('PNUMBER').value === 'UNCHANGED', 'failed nationality leaves person fields untouched');
+
+        // Tourist 2: fields a document may lack, over several fills, and the check after a fill.
+        const zone2 = document.querySelectorAll('.fs-passport-dropzone')[1];
+        const status2 = () => zone2.querySelector('.fs-status-text').innerText;
+        for (const key of ['PGIVEN', 'MOBILE']) field(key, 2).classList.remove('required');
+        const complete = { ...template, authority: 'MIA', email: 'first@example.com' };
+        const bare = { ...template, number: 'N11223344', issueDate: '', authority: '', phone: '', email: '' };
+        const optional = ['PGIVEN', 'PGIVENORG', 'MOBILE', 'EMAIL'];
+        check(await api.fillFromTemplate(complete, '2', zone2) === true && field('PGIVENORG', 2).value === 'MIA' && field('EMAIL', 2).value === complete.email, 'issuing authority and email filled');
+        check(await api.fillFromTemplate(bare, '2', zone2) === true && optional.every(key => field(key, 2).value === ''), 'document without issue data removes what the previous document filled');
+        const typed = { PGIVEN: '05.05.2020', PGIVENORG: 'TYPED', MOBILE: '+77025550000', EMAIL: 'agent@example.com' };
+        for (const key of optional) field(key, 2).value = typed[key];
+        check(await api.fillFromTemplate(bare, '2', zone2) === true && optional.every(key => field(key, 2).value === typed[key]), 'fields typed by the agent survive a document without those values');
+        // The page rewrites a field after the extension wrote it; the fill must not report success.
+        const rewritten = async (name, key, event, rewrite) => {
+            field('MALE', 2).value = '1';
+            const listener = () => rewrite();
+            field(key, 2).addEventListener(event, listener);
+            const filled = await api.fillFromTemplate(complete, '2', zone2);
+            field(key, 2).removeEventListener(event, listener);
+            check(filled === false && status2() === 'Form changed; check fields before booking', name);
+        };
+        await rewritten('rewritten IIN is reported', 'INN', 'blur', () => { field('INN', 2).value = '000'; });
+        await rewritten('rewritten issue date is reported', 'PGIVEN', 'blur', () => { field('PGIVEN', 2).value = '2022-04-16'; });
+        await rewritten('changed passenger title is reported', 'PVALID', 'blur', () => { field('HUMAN', 2).value = 'MR'; });
+        await rewritten('reverted gender is reported', 'MALE', 'change', () => queueMicrotask(() => { field('MALE', 2).value = '1'; }));
+        check(await api.fillFromTemplate(complete, '2', zone2) === true && status2() === 'Done!', 'same data fills once the page leaves the fields alone');
+        field('MALE', 2).innerHTML = '<option value="1">M</option>';
+        check(await api.fillFromTemplate(complete, '2', zone2) === false && status2() === 'Gender not available', 'missing gender option is reported');
+        field('MALE', 2).innerHTML = '<option value="1">M</option><option value="0">F</option>';
+        for (const key of ['PGIVEN', 'MOBILE']) field(key, 2).classList.add('required');
         await api.fillFromTemplate({ ...template, gender: '' }, '1', null);
         const unrelated = await new Promise(resolve => messageListener({ action: 'fillTemplate', template: { ...template, nationality: 'JPN' } }, {}, resolve));
         check(!unrelated.success && !unrelated.pendingPreview, 'old preview is not attributed to an unrelated failed template');
@@ -155,6 +186,12 @@ async function scenario() {
         document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
         await pause(300);
         check(field('PNUMBER', 2).value === 'GROUP-TWO', 'cancelling individual review stops remaining group fills');
+        scanCalls = 0;
+        zone2.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+        await until(() => scanCalls === 2 && document.querySelector('.fs-group-row'));
+        const targets = Array.from(document.querySelectorAll('.fs-group-row'), row => row.textContent.match(/→ Tourist (\S+)/)?.[1]);
+        check(targets.join() === '2,-' && document.querySelector('#fs-preview-modal h3').textContent.includes('2 documents → 1 tourists'), 'files dropped on tourist 2 start from tourist 2');
+        document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
         document.querySelector('.CLAIMPRICE').textContent = '1200 USD';
         await pause(800);
         check(document.querySelector('#fs-price-widget .current-price').textContent.includes('1200'), 'monitor updates after DOM price change');
@@ -208,7 +245,7 @@ server.listen(0, '127.0.0.1', () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'passport-workflow-'));
     const child = spawn(process.env.PASSPORT_CHROMIUM || 'chromium', [
         '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions',
-        '--user-data-dir=' + profile, '--dump-dom', '--virtual-time-budget=30000',
+        '--user-data-dir=' + profile, '--dump-dom', '--virtual-time-budget=60000',
         `http://127.0.0.1:${server.address().port}/bron`
     ]);
     let output = '';

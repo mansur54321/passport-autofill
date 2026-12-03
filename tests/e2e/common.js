@@ -174,6 +174,19 @@ async function runScenarios(driver, site) {
         JSON.stringify(form));
     check('other tourists stay empty', filled.current.form[1].LASTNAME_LNAME === '' && filled.current.form[2].LASTNAME_LNAME === '');
 
+    const typed = { MOBILE: '+77025550000', EMAIL: 'agent@example.com' };
+    await driver.evaluate(`(() => { for (const [key, value] of Object.entries(${JSON.stringify(typed)})) document.querySelector('[name="frm[People][2][' + key + ']"]').value = value; return 'typed'; })()`);
+    await drop(1, ['text.pdf', 'text.pdf']);
+    const group = await until(60, current => current.rows.length > 0 || !/^(Processing|Drag & drop or click)/.test(current.zones[1] || ''));
+    check('two files dropped on tourist 2 are offered to tourists 2 and 3', group.current.rows.length === 2 &&
+        / Tourist 2$/.test(group.current.rows[0]) && / Tourist 3$/.test(group.current.rows[1]), JSON.stringify(group.current.rows));
+    await click('#fs-preview-modal .fs-btn-fill');
+    const groupFilled = await until(30, current => current.form[2].PVALID === DOCUMENT.valid);
+    const [first, second, third] = groupFilled.current.form;
+    check('they fill tourists 2 and 3 and leave tourist 1 alone', groupFilled.done && second.PNUMBER === DOCUMENT.number && third.LASTNAME_LNAME === DOCUMENT.surname &&
+        JSON.stringify(first) === JSON.stringify(form), JSON.stringify([second, third]));
+    check('phone and email typed by the agent are kept', second.MOBILE === typed.MOBILE && second.EMAIL === typed.EMAIL, JSON.stringify([second.MOBILE, second.EMAIL]));
+
     await driver.popup.open();
     await driver.popup.evaluate(`document.querySelector('.tab[data-tab="tools"]').click()`);
     await driver.popup.evaluate(`(${chooseFile})('#toolsPdfInput', ${JSON.stringify(site.origin + '/doc.jpg')}, 'doc.jpg')`);
