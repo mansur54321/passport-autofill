@@ -130,4 +130,4 @@ Further reading: [build guide](docs/BUILD.md), [verification results and limitat
 
 ## License
 
-MIT.
+[GNU General Public License v3.0](LICENSE). The bundled pdf.js, Tesseract.js and language data keep their own licenses (Apache-2.0 and MIT); the texts are in `src/lib/`.

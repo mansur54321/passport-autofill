@@ -130,4 +130,4 @@ node tests/test-document-reader.js
 
 ## Лицензия
 
-MIT.
+[GNU General Public License v3.0](LICENSE). Встроенные pdf.js, Tesseract.js и языковые данные сохраняют свои лицензии (Apache-2.0 и MIT), их тексты лежат в `src/lib/`.
