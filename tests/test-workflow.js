@@ -18,6 +18,9 @@ function bootstrap() {
             sendMessage(message, callback) {
                 messages.push(message);
                 if (message.action === 'saveOperatorRates') chrome.storage.local.set({ currencyRates: message.rates, operatorRates: { ...storage.operatorRates, [message.rates.source]: message.rates } });
+                // Stands in for the extension's parser document: the real reader behind the real message shape.
+                if (message.action === 'prepareParser') return callback({ target: 'offscreen' });
+                if (message.action === 'parseDocument') return void DocumentReader.readEncoded(message, { pdfjs: pdfjsLib }).then(callback, error => callback({ error: error.message }));
                 if (callback) callback({});
             },
             onMessage: { addListener(fn) { window.messageListener = fn; } }
@@ -104,20 +107,10 @@ async function scenario() {
         const response = await new Promise(resolve => messageListener({ action: 'fillTemplate', template }, {}, resolve));
         check(response.success === false, 'message waits for rejected document selection');
         field('IDENTITY_DOCUMENT').innerHTML = '<option value="p">Заграничный паспорт</option>';
-        await api.handlePdf(new File(['scan'], 'one.pdf', { type: 'application/pdf' }), '1', null);
-        check(document.querySelector('#fs-preview-modal .fs-ocr-warning'), 'single scanned PDF requires preview even with autoFill on');
-        document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
-        const currentUserAgent = navigator.userAgent;
-        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Firefox' });
-        const send = chrome.runtime.sendMessage;
-        chrome.runtime.sendMessage = (message, callback) => message.action === 'parseDocument'
-            ? DocumentReader.read(new Blob([message.data], { type: 'application/pdf' }), { pdfjs: pdfjsLib }).then(callback) : send(message, callback);
         field('PNUMBER').value = 'DO-NOT-FILL';
-        await api.handlePdf(new File(['scan'], 'firefox.pdf', { type: 'application/pdf' }), '1', null);
-        check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'valid Firefox OCR data never bypasses review with autoFill on');
+        await api.handlePdf(new File(['scan'], 'one.pdf', { type: 'application/pdf' }), '1', null);
+        check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'valid OCR data never bypasses review with autoFill on');
         document.querySelector('#fs-preview-modal .fs-btn-cancel').click();
-        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: currentUserAgent });
-        chrome.runtime.sendMessage = send;
         window.pdfText = 'PASSPORT\nIIN\nN12345678\nERIKSSON\nANNA\n900115499990\nKAZ\n20.06.2023\n19.06.2033';
         await api.handlePdf(new File(['text'], 'uncertain.pdf', { type: 'application/pdf' }), '1', null);
         check(document.querySelector('#fs-preview-modal .fs-ocr-warning') && field('PNUMBER').value === 'DO-NOT-FILL', 'uncertain printed names never auto-fill');

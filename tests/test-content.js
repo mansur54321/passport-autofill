@@ -116,7 +116,7 @@ context.Utils.sleep = function() {
     assert(await api.fillIdentityDocumentWithRetry('1', null, 'passport', 1), 'single real passport option is selectable');
 
     assert(!fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes("document.addEventListener(eventName"), 'extension does not block every page drop');
-    assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
+    assert(fs.readFileSync(path.join(SRC, 'lib/document-reader.js'), 'utf8').includes('workerBlobURL: false'), 'OCR uses direct local worker allowed by MV3 CSP');
     assert(fs.readFileSync(path.join(SRC, 'content.js'), 'utf8').includes('parsedData.isValid && !parsedData.ocrUsed'), 'OCR results always require preview');
     assert(typeof api.validateTouristField === 'function', 'manual tourist field validator is public for behavior tests');
     assert(api.validateTouristField('LASTNAME_LNAME', 'ИВАНОВ', {}), 'manual Latin surname rejects Cyrillic');
@@ -247,33 +247,43 @@ context.Utils.sleep = function() {
         });
     };
     document.body.appendChild = function(element) { renderedModal = element; };
-    context.navigator.userAgent = 'Firefox';
-    context.Blob = Blob;
     context.FileReader = class {
-        readAsArrayBuffer() {
-            this.result = new ArrayBuffer(1);
+        readAsDataURL() {
+            this.result = 'data:application/pdf;base64,AA==';
             this.onload();
         }
     };
+    const sentToExtension = [];
     context.chrome.runtime.sendMessage = function(message, callback) {
+        sentToExtension.push(message);
+        if (message.action === 'prepareParser') callback({ target: 'offscreen' });
         if (message.action === 'parseDocument') callback({ records: [{ ...parsedOcrData, ocrUsed: true }], pageCount: 1, skippedPages: 0 });
     };
     context.chrome.storage.local.get = function(keys, callback) {
         callback({ defaultEmail: '', defaultPhone: '', autoFill: false });
     };
-    context.Tesseract = {
-        PSM: { SINGLE_BLOCK: 6 },
-        async createWorker() {
-            return {
-                async setParameters() {},
-                async recognize() { return { data: { text: 'OCR RESULT LONG ENOUGH FOR PARSING' } }; },
-                async terminate() {}
-            };
-        }
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, null);
+    assert(renderedModal && renderedModal.innerHTML.includes('OCR Warning'), 'scanned PDF shows OCR warning before fill');
+    assert(JSON.stringify(sentToExtension) === JSON.stringify([{ action: 'prepareParser' },
+        { target: 'offscreen', action: 'parseDocument', name: 'scan.pdf', type: 'application/pdf', data: 'AA==' }]),
+        'page hands the file to the parser document as base64 and reads nothing itself');
+
+    renderedModal = null;
+    let zoneStatus = '';
+    const zone = fakeElement('');
+    zone.querySelector = function() { return { style: {}, set innerText(value) { zoneStatus = value; }, get innerText() { return zoneStatus; } }; };
+    context.chrome.runtime.sendMessage = function(message, callback) {
+        callback(message.action === 'prepareParser' ? { error: 'Document parser is unavailable' } : {});
     };
-    context.PassportParser.parse = function() { return { ...parsedOcrData }; };
-    await api.handlePdf({ size: 1, type: 'application/pdf' }, 0, null);
-    assert(renderedModal && renderedModal.innerHTML.includes('OCR Warning'), 'Firefox scanned PDF shows OCR warning before fill');
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, zone);
+    assert(!renderedModal && zoneStatus === 'Document parser is unavailable', 'parser start failure is shown in the drop zone');
+    context.chrome.runtime.sendMessage = function(message, callback) {
+        callback(message.action === 'prepareParser' ? { target: 'background' } : { error: 'No document data found' });
+    };
+    await api.handlePdf({ size: 1, name: 'scan.pdf', type: 'application/pdf' }, 0, zone);
+    assert(!renderedModal && zoneStatus === 'No document data found', 'parser error text reaches the drop zone');
+    await api.handlePdf({ size: 26 * 1024 * 1024, name: 'huge.pdf', type: 'application/pdf' }, 0, zone);
+    assert(zoneStatus === 'File is too large (25 MB max)', 'oversized file is refused before it is read');
 
     console.log('Content tests passed: ' + passed);
 })().catch(function(error) {

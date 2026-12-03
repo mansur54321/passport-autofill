@@ -70,6 +70,7 @@ function loadBackground(initialStorage = {}, fetchImpl = () => Promise.reject(ne
     chrome.webNavigation = { onCompleted: events.navigationCompleted, onHistoryStateUpdated: events.historyUpdated };
     const context = { chrome, fetch: fetchImpl, console: { log() {}, error() {} }, setTimeout, clearTimeout, URL, Uint8Array, Date, AbortController };
     if (options.firefox) context.browser = chrome;
+    if (options.setup) options.setup(chrome, context);
     context.self = context;
     vm.createContext(context);
     context.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(SRC, file), 'utf8'), context, { filename: file }));
@@ -356,6 +357,59 @@ async function run() {
     assert.strictEqual(response.success, false, 'failed persistence cannot report successful refresh');
     assert.strictEqual(response.error, 'Storage unavailable');
     assert.strictEqual(app.storage.operatorRates, undefined);
+
+    // Chrome: documents are read in one offscreen document, opened on demand.
+    const offscreen = { open: 0, created: [], pings: [], fail: false };
+    app = loadBackground({}, undefined, { setup(chrome) {
+        chrome.runtime.getContexts = async () => new Array(offscreen.open).fill({});
+        chrome.runtime.sendMessage = async message => { offscreen.pings.push(message); };
+        chrome.offscreen = { async createDocument(details) {
+            if (offscreen.fail) throw new Error('Only a single offscreen document may be created.');
+            offscreen.created.push(details);
+            offscreen.open = 1;
+        } };
+    } });
+    const starts = await Promise.all([app.message({ action: 'prepareParser' }), app.message({ action: 'prepareParser' })]);
+    assert.deepStrictEqual(starts.map(start => start.target), ['offscreen', 'offscreen']);
+    assert.strictEqual(offscreen.created.length, 1, 'simultaneous drops open one offscreen document');
+    assert.strictEqual(offscreen.created[0].url, 'offscreen.html');
+    assert.deepStrictEqual(Array.from(offscreen.created[0].reasons), ['WORKERS']);
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).target, 'offscreen');
+    assert.strictEqual(offscreen.created.length, 1, 'an open offscreen document is reused');
+    assert.deepStrictEqual(offscreen.pings.map(ping => ping.target + ':' + ping.action), ['offscreen:ping', 'offscreen:ping'], 'each start pings the document so it stays open for the file');
+    assert.strictEqual(await app.message({ target: 'offscreen', action: 'parseDocument', data: 'AA==' }), undefined, 'messages for the offscreen document are left to it');
+    offscreen.open = 0;
+    offscreen.fail = true;
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Only a single offscreen document may be created.');
+
+    // Firefox: the background page loads the parser libraries on first use and reads the file itself.
+    const loadedScripts = [];
+    const parsed = [];
+    app = loadBackground({}, undefined, { firefox: true, setup(_chrome, context) {
+        context.document = { createElement: () => ({}), head: { appendChild(script) {
+            loadedScripts.push(script.src);
+            if (script.src === 'lib/pdf.min.js') context.pdfjsLib = { name: 'pdfjs' };
+            if (script.src === 'lib/document-reader.js') context.DocumentReader = { async readEncoded(message, options) {
+                parsed.push([message.name, message.type, message.data, options.pdfjs.name]);
+                if (!message.data) throw new Error('Invalid file');
+                return { records: [{ number: 'N11223344' }], pageCount: 1, skippedPages: 0 };
+            } };
+            queueMicrotask(script.onload);
+        } } };
+    } });
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).target, 'background');
+    assert.deepStrictEqual(loadedScripts, ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js']);
+    response = await app.message({ target: 'background', action: 'parseDocument', name: 'scan.pdf', type: 'application/pdf', data: 'AA==' });
+    assert.strictEqual(response.records[0].number, 'N11223344');
+    assert.deepStrictEqual(parsed, [['scan.pdf', 'application/pdf', 'AA==', 'pdfjs']]);
+    assert.strictEqual(loadedScripts.length, 3, 'parser libraries are loaded once');
+    assert.strictEqual((await app.message({ target: 'background', action: 'parseDocument', name: 'empty.pdf' })).error, 'Invalid file');
+    app = loadBackground({}, undefined, { firefox: true, setup(_chrome, context) {
+        context.document = { createElement: () => ({}), head: { appendChild(script) { queueMicrotask(script.onerror); } } };
+    } });
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Cannot load lib/pdf.min.js');
+    app = loadBackground();
+    assert.strictEqual((await app.message({ action: 'prepareParser' })).error, 'Document parser is unavailable', 'no parser host means an error, not a hang');
 
     if (!process.env.PASSPORT_SKIP_BUILD_TESTS) execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.js')], { cwd: ROOT });
     const source = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json')));

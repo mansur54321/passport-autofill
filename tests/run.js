@@ -25,7 +25,7 @@ const I18N = new Function(i18nCode + '\nreturn I18N;')();
 
 // Syntax check all JS files
 console.log('\n=== Syntax Check ===');
-['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'lib/document-reader.js', 'lib/utils.js', '../scripts/build.js'].forEach(function(file) {
+['content.js', 'popup.js', 'background.js', 'offscreen.js', 'i18n.js', 'passport-parser.js', 'lib/document-reader.js', 'lib/utils.js', '../scripts/build.js'].forEach(function(file) {
     try {
         new Function(fs.readFileSync(path.join(SRC, file), 'utf8'));
         passed++;
@@ -52,7 +52,7 @@ try {
     assert(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"), 'extension CSP allows local Tesseract WASM');
     assert(manifest.host_permissions.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan domain is permitted');
     assert(manifest.host_permissions.includes('*://*.fstravel.by/*'), 'FUN&SUN Belarus domain is permitted');
-    assert(manifest.content_scripts[0].js.includes('lib/pdf.min.js'), 'pdf.min.js in content scripts');
+    assert(!manifest.content_scripts[0].js.some(function(file) { return /pdf|tesseract|document-reader/.test(file); }), 'operator pages get no pdf.js, Tesseract or document reader');
     assert(manifest.content_scripts[0].js.includes('i18n.js'), 'i18n.js in content scripts');
     assert(manifest.content_scripts[0].js.includes('passport-parser.js'), 'passport-parser.js in content scripts');
     assert(manifest.content_scripts[0].matches.includes('*://*.fstravel.kz/*'), 'FUN&SUN Kazakhstan receives content script');
@@ -64,7 +64,7 @@ try {
 
 // File existence
 console.log('\n=== File Existence ===');
-['content.js', 'popup.js', 'background.js', 'i18n.js', 'passport-parser.js', 'style.css', 'popup.html', '../scripts/build.js',
+['content.js', 'popup.js', 'background.js', 'offscreen.html', 'offscreen.js', 'i18n.js', 'passport-parser.js', 'style.css', 'popup.html', '../scripts/build.js',
  'lib/pdf.min.js', 'lib/pdf.worker.min.js', 'lib/utils.js',
  'lib/document-reader.js', 'lib/tesseract/worker.min.js', 'lib/tesseract/tesseract-core.wasm.js', 'lib/tesseract/lang/eng.traineddata.gz', 'lib/tesseract/lang/rus.traineddata.gz',
  'icons/icon.png', 'icons/icon16.png', 'icons/icon48.png'].forEach(function(file) {
@@ -234,12 +234,14 @@ assert(backgroundCode.includes("message.action === 'parseDocument'"), 'backgroun
 // Check tesseract.min.js exists locally
 assert(fs.existsSync(path.join(SRC, 'lib/tesseract.min.js')), 'lib/tesseract.min.js exists');
 
-// Check tesseract in manifest content_scripts
+// Documents are read inside the extension (offscreen document in Chrome, background page in Firefox), never in the page.
 const manifest = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
-assert(manifest.content_scripts[0].js.includes('lib/document-reader.js'), 'shared document reader injected into forms');
-assert(manifest.content_scripts[0].js.includes('lib/tesseract.min.js'), 'tesseract in content_scripts');
-assert(manifest.web_accessible_resources[0].resources.includes('lib/tesseract.min.js'), 'tesseract in web_accessible_resources');
-assert(manifest.web_accessible_resources[0].resources.includes('lib/tesseract/*'), 'local tesseract runtime is web accessible');
+assert(!manifest.web_accessible_resources, 'no extension file is exposed to web pages');
+assert(!manifest.background.scripts.some(function(file) { return /pdf|tesseract|document-reader/.test(file); }), 'Firefox background loads pdf.js and Tesseract only on demand');
+const offscreenHtml = fs.readFileSync(path.join(SRC, 'offscreen.html'), 'utf8');
+['lib/pdf.min.js', 'passport-parser.js', 'lib/tesseract.min.js', 'lib/document-reader.js', 'offscreen.js'].forEach(function(file) {
+    assert(offscreenHtml.includes('src="' + file + '"'), 'offscreen document loads ' + file);
+});
 assert(!JSON.stringify(manifest).includes('cdn.jsdelivr.net'), 'manifest has no CDN host permissions');
 
 console.log('\n=== Build Manifests ===');
@@ -252,6 +254,9 @@ try {
     assert(!!firefoxManifest.background.scripts, 'Firefox build uses background.scripts');
     assert(!firefoxManifest.background.service_worker, 'Firefox build has no background.service_worker');
     assert(firefoxManifest.permissions.includes('webNavigation'), 'Firefox build keeps webNavigation retry support');
+    assert(chromeManifest.permissions.includes('offscreen') && !firefoxManifest.permissions.includes('offscreen'), 'only the Chrome build asks for the offscreen permission');
+    assert(fs.existsSync(path.join(ROOT, 'dist/chrome/offscreen.html')) && fs.existsSync(path.join(ROOT, 'dist/chrome/offscreen.js')), 'Chrome build ships the offscreen parser document');
+    assert(!fs.existsSync(path.join(ROOT, 'dist/firefox/offscreen.html')) && !fs.existsSync(path.join(ROOT, 'dist/firefox/background-loader.js')), 'Firefox build has no Chrome-only or leftover files');
 } catch(e) {
     failed++;
     console.error('  FAIL: build manifest checks: ' + e.message);

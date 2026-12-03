@@ -293,7 +293,7 @@ if (typeof importScripts === 'function') {
     }
 
     function injectContentScripts(tabId, frameId) {
-        const scripts = ['lib/pdf.min.js', 'lib/utils.js', 'i18n.js', 'passport-parser.js', 'lib/tesseract.min.js', 'lib/document-reader.js', 'content.js'];
+        const scripts = ['lib/utils.js', 'i18n.js', 'passport-parser.js', 'content.js'];
         const css = ['style.css'];
         const target = frameId === undefined ? { tabId: tabId, allFrames: true } : { tabId: tabId, frameIds: [frameId] };
 
@@ -402,33 +402,49 @@ if (typeof importScripts === 'function') {
         chrome.action.setBadgeBackgroundColor({ color: color, tabId: tabId });
     }
 
-    function extractPdfText(pdf) {
-        var pages = [];
-        var count = Math.min(pdf.numPages || 1, 3);
-        var chain = Promise.resolve();
+    /* ==================== DOCUMENT PARSER HOST ==================== */
 
-        for (let pageNum = 1; pageNum <= count; pageNum++) {
-            chain = chain.then(function() {
-                return pdf.getPage(pageNum).then(function(page) {
-                    return page.getTextContent();
-                }).then(function(textContent) {
-                    pages.push(textContent.items.map(function(item) { return item.str; }).join('\n'));
-                });
+    // pdf.js and Tesseract need a document that may start extension workers:
+    // an offscreen document in Chrome, this background page itself in Firefox.
+    let parserOpening = null;
+
+    async function openOffscreenParser() {
+        const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+        if (!open.length) {
+            await chrome.offscreen.createDocument({
+                url: 'offscreen.html',
+                reasons: ['WORKERS'],
+                justification: 'Read passport PDFs and photos with pdf.js and Tesseract workers'
             });
         }
-
-        return chain.then(function() { return pages.join('\n'); });
+        // The ping restarts the idle timer of the document, so it cannot close before the file arrives.
+        await chrome.runtime.sendMessage({ target: 'offscreen', action: 'ping' });
+        return 'offscreen';
     }
 
-    function renderPdfPage(pdf) {
-        return pdf.getPage(1).then(function(page) {
-            if (typeof OffscreenCanvas === 'undefined') throw new Error('PDF OCR rendering is unavailable');
-            var viewport = page.getViewport({ scale: 2 });
-            var canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-            return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise.then(function() {
-                return canvas.convertToBlob({ type: 'image/png' });
-            }).then(function(blob) { return blob.arrayBuffer(); });
-        });
+    function loadParserScripts() {
+        if (typeof DocumentReader !== 'undefined') return Promise.resolve('background');
+        if (typeof document === 'undefined') return Promise.reject(new Error('Document parser is unavailable'));
+        return ['lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js'].reduce(function(loaded, src) {
+            return loaded.then(function() {
+                return new Promise(function(resolve, reject) {
+                    const script = document.createElement('script');
+                    script.src = src;
+                    script.onload = resolve;
+                    script.onerror = function() { reject(new Error('Cannot load ' + src)); };
+                    document.head.appendChild(script);
+                });
+            });
+        }, Promise.resolve()).then(function() { return 'background'; });
+    }
+
+    // Concurrent drops share one start: Chrome allows a single offscreen document.
+    function prepareParser() {
+        if (!parserOpening) {
+            parserOpening = (chrome.offscreen ? openOffscreenParser() : loadParserScripts())
+                .finally(function() { parserOpening = null; });
+        }
+        return parserOpening;
     }
 
     /* ==================== MESSAGE HANDLER ==================== */
@@ -454,6 +470,8 @@ if (typeof importScripts === 'function') {
     });
 
     chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
+        if (message.target === 'offscreen') return false; // answered by offscreen.js
+
         if (message.action === 'checkUpdate') {
             updateStatus.error = null;
             fetch(GITHUB_API_URL)
@@ -495,63 +513,17 @@ if (typeof importScripts === 'function') {
             return false;
         }
 
-        if (message.action === 'parseDocument') {
-            try {
-                const bytes = new Uint8Array(message.data || []);
-                if (!bytes.byteLength || bytes.byteLength > 25 * 1024 * 1024) throw new Error('File is too large or empty (25 MB max)');
-                if (typeof DocumentReader === 'undefined' && typeof importScripts === 'function') {
-                    importScripts('lib/pdf.min.js', 'lib/tesseract.min.js', 'lib/document-reader.js');
-                }
-                DocumentReader.read(new Blob([bytes], { type: 'application/pdf' }), { pdfjs: pdfjsLib })
-                    .then(sendResponse, error => sendResponse({ error: error.message }));
-            } catch (error) { sendResponse({ error: error.message }); }
+        if (message.action === 'prepareParser') {
+            prepareParser().then(function(target) { sendResponse({ target: target }); },
+                function(error) { sendResponse({ error: error && error.message || 'Document parser is unavailable' }); });
             return true;
         }
 
-        if (message.action === 'parsePdf') {
-            // Firefox: content scripts can't use ReadableStream (PDF.js needs it)
-            // Parse PDF in background where there are no CSP restrictions
-            try {
-                if (!message.data) {
-                    sendResponse({ error: 'No PDF data received' });
-                    return false;
-                }
-                var bytes = new Uint8Array(message.data);
-                if (typeof pdfjsLib === 'undefined' && typeof importScripts === 'function') {
-                    importScripts('lib/pdf.min.js');
-                    if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-                        pdfjsLib.GlobalWorkerOptions.workerSrc = '';
-                        if (typeof pdfjsLib.PDFWorker === 'function') {
-                            try { pdfjsLib.PDFWorker.disableWorker = true; } catch(e) {}
-                        }
-                    }
-                }
-                if (typeof pdfjsLib === 'undefined') {
-                    sendResponse({ error: 'pdfjsLib not available in background' });
-                    return false;
-                }
-                pdfjsLib.getDocument({ data: bytes, disableRange: true, disableStream: true, isEvalSupported: false }).promise
-                    .then(function(pdf) {
-                        return extractPdfText(pdf).then(function(text) {
-                            if (text.trim().length >= 20) {
-                                sendResponse({ text: text });
-                                return;
-                            }
-                            return renderPdfPage(pdf).then(function(image) {
-                                sendResponse({ text: text, image: image });
-                            }).catch(function() {
-                                sendResponse({ text: text });
-                            });
-                        }).finally(function() {
-                            if (pdf && typeof pdf.destroy === 'function') pdf.destroy();
-                        });
-                    })
-                    .catch(function(err) {
-                        sendResponse({ error: err.message });
-                    });
-            } catch(e) {
-                sendResponse({ error: e.message });
-            }
+        if (message.action === 'parseDocument') {
+            // Firefox only: Chrome pages send the file to the offscreen document.
+            loadParserScripts()
+                .then(function() { return DocumentReader.readEncoded(message, { pdfjs: pdfjsLib }); })
+                .then(sendResponse, function(error) { sendResponse({ error: error && error.message || 'Document error' }); });
             return true;
         }
 

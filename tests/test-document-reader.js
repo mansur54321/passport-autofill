@@ -12,8 +12,8 @@ function mrz(number) {
 }
 function harness(pages, recognize = () => '') {
     const calls = { workers: 0, terminated: 0, destroyed: 0, ocr: 0 };
-    const context = { console, Blob, FileReader: class {
-        readAsArrayBuffer(file) { this.result = new ArrayBuffer(1); this.onload(); }
+    const context = { console, Blob, File, atob, Uint8Array, FileReader: class {
+        readAsArrayBuffer(file) { calls.file = file; this.result = new ArrayBuffer(1); this.onload(); }
         readAsDataURL(file) { this.result = 'synthetic-image'; this.onload(); }
     }, chrome: { runtime: { getURL: value => value } } };
     context.Image = class { naturalWidth = 1200; naturalHeight = 800; page = 1; set src(value) { this.onload(); } };
@@ -55,6 +55,13 @@ async function main() {
     assert.strictEqual(result.skippedPages,1);
     assert.deepStrictEqual(Array.from(result.records, p=>p.sourcePage),[1,3]);
     assert.strictEqual(setup.calls.destroyed,1);
+
+    setup = harness([sample]);
+    result = await setup.reader.readEncoded({name:'one.pdf',type:'application/pdf',data:Buffer.from([37,80,68,70,0,255]).toString('base64')},{pdfjs:setup.pdfjs});
+    assert.strictEqual(result.records[0].number,'N87654321');
+    assert.deepStrictEqual([setup.calls.file.name,setup.calls.file.type,setup.calls.file.size],['one.pdf','application/pdf',6]);
+    assert.deepStrictEqual(Array.from(new Uint8Array(await setup.calls.file.arrayBuffer())),[37,80,68,70,0,255],'file bytes survive the message');
+    await assert.rejects(setup.reader.readEncoded({name:'notes.txt',type:'text/plain',data:'AA=='},{pdfjs:setup.pdfjs}),/PDF or image/);
 
     setup = harness(['',''], ({page},psm) => psm === 11 ? sample.replace('N87654321',page === 1 ? 'N87654321' : 'N76543210') : '');
     result = await setup.reader.read({size:1,type:'application/pdf'},{pdfjs:setup.pdfjs});

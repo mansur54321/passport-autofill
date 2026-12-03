@@ -166,7 +166,9 @@
                             const base = page.getViewport({ scale: 1 });
                             const viewport = page.getViewport({ scale: Math.min(3, 3600 / Math.max(base.width, base.height)) });
                             activeCanvas = canvas(viewport.width, viewport.height);
-                            await page.render({ canvasContext: activeCanvas.getContext('2d'), viewport }).promise;
+                            // Hidden extension documents get no animation frames, and pdf.js waits for one
+                            // between drawing steps unless the page is rendered for print.
+                            await page.render({ canvasContext: activeCanvas.getContext('2d'), viewport, intent: 'print' }).promise;
                             data = await recognize(activeCanvas, text, sourcePage);
                         }
                         if (candidate(data)) records.push(data);
@@ -187,5 +189,13 @@
         }
     }
 
-    root.DocumentReader = { read };
+    // Parser hosts receive the file as base64: Chrome extension messages are JSON and cannot carry binary data.
+    async function readEncoded(message, options) {
+        const binary = root.atob(String(message.data || ''));
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+        return read(new root.File([bytes], String(message.name || ''), { type: String(message.type || '') }), options);
+    }
+
+    root.DocumentReader = { read, readEncoded };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

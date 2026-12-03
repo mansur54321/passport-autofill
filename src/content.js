@@ -13,46 +13,12 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
     console.log('[PassportAutoFill] Content script loaded on:', window.location.href);
 
-    // Setup PDF.js worker — call before every PDF operation
-    function ensurePdfWorker() {
-        try {
-            if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdf.worker.min.js');
-            }
-        } catch(e) {
-            console.error('[PassportAutoFill] pdfjsLib init error:', e);
-        }
-    }
-    ensurePdfWorker();
-
-    // Firefox content scripts can't use ReadableStream (PDF.js needs it).
-    // Fallback: send file to background for parsing.
-    function isFirefox() {
-        return typeof InstallTrigger !== 'undefined' ||
-            (navigator.userAgent && navigator.userAgent.toLowerCase().includes('firefox'));
-    }
-
-    async function parsePdfInBackground(file) {
+    function sendToExtension(message) {
         return new Promise(function(resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function() {
-                chrome.runtime.sendMessage(
-                    { action: 'parseDocument', data: reader.result },
-                    function(response) {
-                        if (chrome.runtime.lastError) {
-                            reject(new Error(chrome.runtime.lastError.message));
-                            return;
-                        }
-                        if (response && Array.isArray(response.records)) {
-                            resolve(response);
-                        } else {
-                            reject(new Error(response && response.error || 'Background parse failed'));
-                        }
-                    }
-                );
-            };
-            reader.onerror = function() { reject(reader.error); };
-            reader.readAsArrayBuffer(file);
+            chrome.runtime.sendMessage(message, function(response) {
+                if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+                else resolve(response);
+            });
         });
     }
 
@@ -103,69 +69,6 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         if (popup) popup.remove();
         if (typeof window.jQuery !== 'undefined') {
             try { window.jQuery('#samo_popup').remove(); } catch(e) {}
-        }
-    }
-
-    let captchaAttempts = 0;
-
-    async function trySolveCaptcha() {
-        const captchaImg = Utils.$('#icaptcha, .captcha-self, img[src*="data:image/jpeg"]');
-        if (!captchaImg) return;
-
-        captchaAttempts++;
-        if (captchaAttempts > 3) return;
-
-        let worker;
-        try {
-            const loaded = await loadOCREngine();
-            if (!loaded) return;
-
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d');
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-
-            await new Promise(function(resolve, reject) {
-                img.onload = resolve;
-                img.onerror = reject;
-                img.src = captchaImg.src;
-            });
-
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            ctx.drawImage(img, 0, 0);
-
-            worker = await Tesseract.createWorker('eng', 1, {
-                workerPath: chrome.runtime.getURL('lib/tesseract/worker.min.js'),
-                corePath: chrome.runtime.getURL('lib/tesseract/'),
-                langPath: chrome.runtime.getURL('lib/tesseract/lang'),
-                workerBlobURL: false
-            });
-            await worker.setParameters({
-                tessedit_char_whitelist: '0123456789',
-                tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK
-            });
-            const { data: { text } } = await worker.recognize(canvas);
-            const digits = text.replace(/\D/g, '').trim();
-            if (digits.length > 0) {
-                const captchaInput = Utils.$('#fcaptcha, input[name="antibot"], .captcha-input');
-                if (captchaInput) {
-                    captchaInput.value = digits;
-                    captchaInput.dispatchEvent(new Event('input', { bubbles: true }));
-                    captchaInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-                    const captchaForm = Utils.$('#captchaForm');
-                    if (captchaForm) {
-                        setTimeout(function() {
-                            captchaForm.submit();
-                        }, 300);
-                    }
-                }
-            }
-        } catch (err) {
-            console.error('[PassportAutoFill] Captcha solve error:', err);
-        } finally {
-            if (worker) await worker.terminate();
         }
     }
 
@@ -224,12 +127,9 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
 
             autoLoginTried = true;
 
-            // If captcha present, try to solve it
+            // A captcha is for the person at the keyboard; they log in themselves.
             const captchaForm = Utils.$('#captchaForm, .captcha-wrapper');
-            if (captchaForm && captchaForm.offsetParent !== null) {
-                trySolveCaptcha();
-                return;
-            }
+            if (captchaForm && captchaForm.offsetParent !== null) return;
 
             if (opCreds.length === 1) {
                 lastUsedCred = opCreds[0];
@@ -854,7 +754,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                     parsedResults.push({ parsed, file });
                 }
             } catch (error) {
-                updateZoneStatus(triggerZone, file.name + ': ' + error.message, 'red');
+                updateZoneStatus(triggerZone, file.name + ': ' + (error && error.message || 'Document error'), 'red');
                 return; // Keep file-to-tourist alignment; do not fill an ERROR placeholder.
             }
         }
@@ -999,21 +899,24 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         lastKnownPrice = price;
     }
 
-    /* ==================== OCR ==================== */
-
-    async function loadOCREngine() {
-        if (typeof Tesseract !== 'undefined' && Tesseract.createWorker) return true;
-        if (typeof self !== 'undefined' && self.Tesseract && self.Tesseract.createWorker) return true;
-        if (typeof window !== 'undefined' && window.Tesseract && window.Tesseract.createWorker) return true;
-        return false;
-    }
-
     /* ==================== FILE HANDLING (PDF + Image) ==================== */
 
+    // A page script cannot start extension workers, so pdf.js and Tesseract run in an extension document
+    // (offscreen document in Chrome, background page in Firefox). Chrome messages are JSON, hence base64.
     async function readDocument(file) {
         if (file.size > 25 * 1024 * 1024) throw new Error('File is too large (25 MB max)');
-        if (isFirefox() && !file.type.startsWith('image/')) return parsePdfInBackground(file);
-        return DocumentReader.read(file, { pdfjs: pdfjsLib });
+        const dataUrl = await new Promise(function(resolve, reject) {
+            const reader = new FileReader();
+            reader.onload = function() { resolve(reader.result); };
+            reader.onerror = function() { reject(new Error('Cannot read document file')); };
+            reader.readAsDataURL(file);
+        });
+        const parser = await sendToExtension({ action: 'prepareParser' });
+        if (!parser || !parser.target) throw new Error(parser && parser.error || 'Document parser is unavailable');
+        const response = await sendToExtension({ target: parser.target, action: 'parseDocument',
+            name: file.name, type: file.type, data: dataUrl.slice(dataUrl.indexOf(',') + 1) });
+        if (response && Array.isArray(response.records)) return response;
+        throw new Error(response && response.error || 'Document parse failed');
     }
 
     async function handlePdf(file, touristIndex, zoneElement) {
@@ -1045,7 +948,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             showPreviewModal(parsedData, touristIndex, zoneElement);
             return false;
         } catch (error) {
-            updateZoneStatus(zoneElement, error.message || 'Document error', 'red');
+            updateZoneStatus(zoneElement, error && error.message || 'Document error', 'red');
             return false;
         }
     }
