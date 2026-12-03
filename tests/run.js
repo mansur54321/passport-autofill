@@ -264,9 +264,11 @@ try {
     console.error('  FAIL: build manifest checks: ' + e.message);
 }
 console.log('\n=== Behavioral Regression Suites ===');
-for (const suite of ['test-parser.js', 'test-document-reader.js', 'test-content.js', 'test-popup.js', 'test-background.js', 'test-utils.js']) {
+// The last four start browsers: Chromium for the page fixtures, Chromium and Firefox for the built extension.
+for (const suite of ['test-parser.js', 'test-document-reader.js', 'test-content.js', 'test-popup.js', 'test-background.js', 'test-utils.js',
+    'test-workflow.js', 'test-page-rates.js', 'e2e/chrome.js', 'e2e/firefox.js']) {
     try {
-        require('child_process').execFileSync(process.execPath, [path.join(__dirname, suite)], { cwd: ROOT, stdio: 'pipe' });
+        require('child_process').execFileSync(process.execPath, [path.join(__dirname, suite)], { cwd: ROOT, stdio: 'pipe', timeout: 15 * 60 * 1000 });
         assert(true, suite);
     } catch (error) {
         assert(false, suite);
