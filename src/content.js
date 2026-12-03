@@ -460,20 +460,22 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         return match ? match[1] : '';
     }
 
+    // Fields may share a parent, so each keeps its own hint.
+    const liveHints = new WeakMap();
     function showTouristFieldValidation(element, result) {
         const chosen = element.tagName === 'SELECT' && element.nextElementSibling && element.nextElementSibling.classList.contains('chosen-container') ? element.nextElementSibling : null;
         const visual = chosen ? chosen.querySelector('.chosen-single') || chosen : element;
         visual.classList.remove('fs-live-invalid', 'fs-live-warning');
         element.removeAttribute('aria-invalid');
-        let hint = element.parentElement && element.parentElement.querySelector('.fs-live-validation');
-        if (hint) hint.remove();
+        liveHints.get(element)?.remove();
         if (!element.value && !result) return;
 
         if (!result) return;
         visual.classList.add(result.level === 'warning' ? 'fs-live-warning' : 'fs-live-invalid');
         if (result.level === 'error') element.setAttribute('aria-invalid', 'true');
         if (!result || !element.parentElement) return;
-        hint = document.createElement('span');
+        const hint = document.createElement('span');
+        liveHints.set(element, hint);
         hint.className = 'fs-live-validation' + (result.level === 'warning' ? ' warning' : '');
         hint.setAttribute('role', 'status');
         hint.textContent = result.message;
@@ -492,6 +494,7 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
             optionText: selected && selected.text,
             nationalityOption,
             birthDate: contextValue(element, 'BORN'),
+            gender: tourist && tourist.querySelector('select[name$="[MALE]"]')?.value,
             issueDate: contextValue(element, 'PGIVEN'),
             validDate: contextValue(element, 'PVALID')
         });
@@ -517,6 +520,10 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
                 tourist?.querySelectorAll('input[name$="[BORN]"], input[name$="[PGIVEN]"], input[name$="[PVALID]"]').forEach(input => {
                     if (input !== element) validateTouristElement(input);
                 });
+            }
+            if (['BORN', 'MALE'].includes(fieldName)) {
+                const iin = element.closest('div.tourist')?.querySelector('input[name$="[INN]"]');
+                if (iin && iin.value) validateTouristElement(iin);
             }
         };
         document.addEventListener('input', function(event) {

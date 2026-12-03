@@ -131,6 +131,9 @@ context.Utils.sleep = function() {
     assert(api.validateTouristField('PGIVEN', '01.01.2099', {}), 'manual issue date rejects future date');
     assert(api.validateTouristField('INN', '999999999999', {}), 'manual IIN rejects invalid checksum');
     assert(!api.validateTouristField('INN', '900115499990', {}), 'manual IIN accepts valid checksum');
+    assert(api.validateTouristField('INN', '900115499990', { birthDate: '16.01.1990' }).level === 'warning', 'manual IIN warns when the birth date differs');
+    assert(api.validateTouristField('INN', '900115499990', { gender: '1' }).level === 'warning', 'manual IIN warns when the gender differs');
+    assert(!api.validateTouristField('INN', '900115499990', { birthDate: '15.01.1990', gender: '0' }), 'manual IIN accepts its own birth date and gender');
     assert(api.validateTouristField('EMAIL', 'bad@', {}), 'manual email rejects invalid address');
     assert(api.validateTouristField('MOBILE', '123', {}), 'manual phone rejects short number');
     assert(api.validateTouristField('IDENTITY_DOCUMENT', '9', { optionText: 'Иные документы' }), 'manual document type flags Other documents');
@@ -177,12 +180,17 @@ context.Utils.sleep = function() {
     const previewModal = fakeModal(previewElements);
     assert(typeof api.addModalInputListeners === 'function', 'preview edit validation is exposed for DOM behavior tests');
     api.addModalInputListeners(previewModal, previewData);
-    previewElements['#preview-iin'].value = '900115499990';
+    previewElements['#preview-iin'].value = '900115300003';
     previewModal.dispatch('input', previewElements['#preview-iin']);
     assert(previewElements['.fs-btn-fill'].disabled === false, 'correcting preview data enables Fill');
     const summary = previewElements['.fs-validation-summary'];
     const summaryIs = (element, level, text) => element.className === 'fs-validation-summary ' + level && element.textContent === text;
     assert(summaryIs(summary, 'success', 'Data looks good'), 'clean confident data looks good');
+    previewElements['#preview-iin'].value = '900115499990';
+    previewModal.dispatch('input', previewElements['#preview-iin']);
+    assert(summaryIs(summary, 'warning', 'iin: Does not match gender') && previewElements['#preview-iin'].className === 'warning' &&
+        previewElements['.fs-btn-fill'].disabled === false, 'IIN of the other gender is a warning that leaves Fill enabled');
+    previewElements['#preview-iin'].value = '900115300003';
     for (const [label, extra] of [['OCR', { ocrUsed: true }], ['uncertain names', { requiresReview: true }],
         ['extraction warning', { warnings: ['IIN not found'] }], ['extraction error', { errors: ['MRZ check digit validation failed'] }]]) {
         const elements = { ...previewElements, '.fs-validation-summary': fakeElement(''), '.fs-btn-fill': { disabled: true } };

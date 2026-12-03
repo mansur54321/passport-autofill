@@ -183,6 +183,47 @@ test('MRZ plus one printed date keeps that date as issue date', function() {
     assert.strictEqual(parsed.issueDate, '16.04.2022');
 });
 
+test('validity period without a birth date is not read as one', function() {
+    const dates = text => { const parsed = PassportParser.parse('N11223344 DUMMY SARAH ' + text); return [parsed.birthDate, parsed.issueDate, parsed.validDate]; };
+    assert.deepStrictEqual(dates('20.06.2023 19.06.2033'), ['', '20.06.2023', '19.06.2033']);
+    assert.deepStrictEqual(dates('16.04.2022 16.04.2032'), ['', '16.04.2022', '16.04.2032']);
+    assert.deepStrictEqual(dates('01.01.1968 31.12.1977'), ['', '01.01.1968', '31.12.1977'], 'dates before 1970 too');
+    const parsed = PassportParser.parse('N11223344 DUMMY SARAH 20.06.2023 19.06.2033');
+    assert.strictEqual(parsed.isValid, false);
+    assert(parsed.errors.includes('Birth date not found'));
+    // Other layouts read as before.
+    assert.deepStrictEqual(dates('15.01.1990 19.06.2033'), ['15.01.1990', '', '19.06.2033']);
+    assert.deepStrictEqual(dates('15.01.1990 20.06.2023 19.06.2033'), ['15.01.1990', '20.06.2023', '19.06.2033']);
+    assert.deepStrictEqual(dates('15.01.1990'), ['15.01.1990', '', '']);
+    // A child's passport issued on a birthday: the later of the two matching dates is the issue date.
+    assert.deepStrictEqual(dates('20.06.2018 20.06.2023 19.06.2033'), ['20.06.2018', '20.06.2023', '19.06.2033']);
+});
+
+test('IIN is compared with the birth date and gender', function() {
+    const person = { birthDate: '15.01.1990', gender: '0' };
+    const warning = message => ({ level: 'warning', message });
+    assert.strictEqual(PassportParser.validateField('iin', '900115499990', person), null);
+    assert.deepStrictEqual(PassportParser.validateField('iin', '900116400005', person), warning('Does not match birth date'));
+    assert.deepStrictEqual(PassportParser.validateField('iin', '900115300003', person), warning('Does not match gender'));
+    assert.deepStrictEqual(PassportParser.validateField('iin', '900116300009', person), warning('Does not match birth date and gender'));
+    assert.strictEqual(PassportParser.validateField('iin', '900116300009'), null, 'nothing to compare with');
+    assert.strictEqual(PassportParser.validateField('iin', '900116300009', { birthDate: '15.01', gender: '' }), null, 'unfinished values are not compared');
+    // A difference asks for a look and does not block: a corrected document may differ from its IIN.
+    const validation = PassportParser.validatePassportData({ surname: 'DUMMY', name: 'SARAH', number: 'N11223344', validDate: '19.06.2033', ...person, iin: '900116300009' });
+    assert.strictEqual(validation.isValid, true);
+    assert(validation.warnings.includes('iin: Does not match birth date and gender'));
+});
+
+test('document whose IIN disagrees with its MRZ needs review', function() {
+    for (const [iin, field] of [['900116400005', 'birth date'], ['900115300003', 'gender']]) {
+        const parsed = PassportParser.parse(td3({ optional: iin + '<<' }));
+        assert.deepStrictEqual([parsed.iin, parsed.birthDate, parsed.gender], [iin, '15.01.1990', '0']);
+        assert.strictEqual(parsed.requiresReview, true);
+        assert.strictEqual(parsed.isValid, true);
+        assert(parsed.warnings.includes('iin: Does not match ' + field));
+    }
+});
+
 test('printed document labels detect passport versus identity card', function() {
     assert.strictEqual(PassportParser.parse('УДОСТОВЕРЕНИЕ ЛИЧНОСТИ').documentType, 'identity');
     assert.strictEqual(PassportParser.parse('PASSPORT').documentType, 'passport');

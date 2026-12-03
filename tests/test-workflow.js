@@ -90,6 +90,21 @@ async function scenario() {
         field('BORN').dispatchEvent(new Event('change', { bubbles: true }));
         check(!field('PGIVEN').hasAttribute('aria-invalid'), 'changing related date clears stale manual error');
         check(!api.validateTouristField('INN', '', { nationalityOption: { text: 'Украина', value: '7' } }), 'Ukraine ID7 never requires KZ IIN');
+        // An IIN typed into the form is compared with the birth date and gender next to it.
+        const iinHint = () => field('INN').nextElementSibling.classList.contains('fs-live-validation') ? field('INN').nextElementSibling.textContent : '';
+        const type = (key, value, event) => { field(key).value = value; field(key).dispatchEvent(new Event(event, { bubbles: true })); };
+        type('INN', '740812400004', 'input');
+        check(iinHint() === 'Does not match birth date', 'typed IIN that disagrees with the birth date gets a warning');
+        check(!field('INN').hasAttribute('aria-invalid'), 'the IIN warning does not mark the field invalid');
+        type('BORN', '12.08.1974', 'change');
+        check(iinHint() === '', 'correcting the birth date clears the IIN warning');
+        check(field('PGIVEN').nextElementSibling?.textContent === 'Issue date cannot be before birth date', 'the issue date keeps its own message meanwhile');
+        type('MALE', '1', 'change');
+        check(iinHint() === 'Does not match gender', 'changing the gender brings the IIN warning back');
+        type('MALE', '0', 'change');
+        check(iinHint() === '', 'matching gender clears the IIN warning');
+        type('INN', '', 'input');
+        type('BORN', '01.01.1960', 'change');
         field('PNUMBER').value = 'UNCHANGED';
         check(await api.fillFromTemplate({ ...template, nationality: 'JPN' }, '1', null) === false, 'missing nationality aborts');
         check(field('PNUMBER').value === 'UNCHANGED', 'failed nationality leaves person fields untouched');

@@ -266,11 +266,24 @@ const PassportParser = (function() {
         return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
     }
 
+    // A document is valid for a whole number of years: until the day it was issued on or the day before.
+    function isValidityPeriod(issued, expiry) {
+        return [0, 1].some(days => {
+            const end = parseDate(expiry);
+            end.setDate(end.getDate() + days);
+            const years = end.getFullYear() - parseDate(issued).getFullYear();
+            return years >= 1 && years <= 20 && end.getMonth() === parseDate(issued).getMonth() && end.getDate() === parseDate(issued).getDate();
+        });
+    }
+
     function parseDates(text, known) {
         const dateRegex = /\b(\d{2})[ .\/-]+(\d{2})[ .\/-]+(\d{4})\b/g;
         const dates = [...new Set(Array.from(text.matchAll(dateRegex), match => match.slice(1).join('.')).filter(parseDate))].sort((a, b) => parseDate(a) - parseDate(b));
-        const birthDate = known.birthDate || dates[0] || '';
-        const afterBirth = dates.filter(date => parseDate(date) > parseDate(birthDate));
+        // The earliest date is the birth date unless it starts the validity period: then the birth date was not read.
+        const expiry = parseDate(known.validDate) ? known.validDate : dates[dates.length - 1];
+        const issued = dates.filter(date => date !== expiry && isValidityPeriod(date, expiry)).pop();
+        const birthDate = known.birthDate || (dates[0] !== issued && dates[0]) || '';
+        const afterBirth = birthDate ? dates.filter(date => parseDate(date) > parseDate(birthDate)) : dates;
         const validDate = known.validDate || afterBirth[afterBirth.length - 1] || '';
         const issueDates = afterBirth.filter(date => parseDate(date) < parseDate(validDate) && parseDate(date) <= new Date());
         // ponytail: infer only one date between known DOB and expiry; ambiguous layouts need labeled-date parsing.
@@ -336,7 +349,16 @@ const PassportParser = (function() {
             return null;
         }
         if (fieldName === 'number') return /^[A-Z0-9]{2,16}$/.test(value) ? null : error('Use 2-16 uppercase Latin letters or digits');
-        if (fieldName === 'iin') return validateIINFull(value).valid ? null : error('Invalid IIN');
+        if (fieldName === 'iin') {
+            const iin = validateIINFull(value);
+            if (!iin.valid) return error('Invalid IIN');
+            // An IIN holds its owner's birth date and gender.
+            const differs = [
+                parseDate(context.birthDate) && context.birthDate !== iin.info.birthDate && 'birth date',
+                /^(0|1)$/.test(context.gender) && String(context.gender) !== iin.info.gender && 'gender'
+            ].filter(Boolean);
+            return differs.length ? { level: 'warning', message: 'Does not match ' + differs.join(' and ') } : null;
+        }
         if (fieldName === 'gender') return /^(0|1)$/.test(value) ? null : error('Choose gender');
         if (fieldName === 'documentType') return /^(passport|identity)$/.test(value) ? null : error('Choose passport or identity card');
         if (fieldName === 'nationality') return /^[A-Z]{2,3}$/.test(value) ? null : error('Use a 2-3 letter country code');
@@ -468,6 +490,7 @@ const PassportParser = (function() {
             if (!warnings.includes(warning)) warnings.push(warning);
         });
         data.isValid = data.isValid && validation.isValid;
+        if (validateField('iin', data.iin, data)?.level === 'warning') data.requiresReview = true;
         if (!data.birthDate) errors.push('Birth date not found');
         if (!data.validDate) errors.push('Passport expiry date not found');
 
