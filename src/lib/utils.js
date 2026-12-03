@@ -77,14 +77,18 @@ const Utils = (function() {
         return Number.isFinite(number) ? number : null;
     }
 
-    function parsePrice(text) {
+    // rate: the text is an exchange rate, where a lone separator is always decimal.
+    function parsePrice(text, rate) {
         if (typeof text !== 'string') return null;
         const currency = '(?:USD|EUR|KZT|RUB|GBP|UZS|KGS|AZN|GEL|TRY|THB|AED|CNY|INR|VND|MYR|IDR|MVR|CHF|JPY|CAD|AUD|[$€₸₽£])';
         const number = '([+-]?\\d(?:[\\d \\u00a0\\u202f.,]*\\d)?)';
         const suffix = text.match(new RegExp('(?:^|[^\\w.,+\\-])' + number + '\\s*(' + currency + ')(?![A-Za-z])', 'i'));
         const prefix = !suffix && text.match(new RegExp('(?:^|[^A-Za-z])(' + currency + ')\\s*' + number + '(?![\\w.,])', 'i'));
         if (!suffix && !prefix) return null;
-        const amount = parseDecimal(suffix ? suffix[1] : prefix[2]);
+        let digits = suffix ? suffix[1] : prefix[2];
+        // In a price a lone comma before exactly three digits groups thousands: 12,500 KZT is not 12.5.
+        if (!rate && /^[+-]?[1-9]\d{0,2},\d{3}$/.test(digits)) digits = digits.replace(',', '');
+        const amount = parseDecimal(digits);
         if (amount === null || amount < 0) return null;
         const code = (suffix ? suffix[2] : prefix[1]).toUpperCase();
         return { amount, currency: { '$': 'USD', '€': 'EUR', '₸': 'KZT', '₽': 'RUB', '£': 'GBP' }[code] || code };
@@ -175,7 +179,7 @@ const Utils = (function() {
                     if (!header.isCurrency || !/^[A-Z]{3}$/.test(header.code)) return;
                     const cell = row.cells.length === headers.length ? row.cells[index] : row.cells[index - 1];
                     if (!cell) return;
-                    const price = parsePrice(cell);
+                    const price = parsePrice(cell, true);
                     // JoinUp's public Kazakhstan header uses base 8 but omits the KZT suffix.
                     // Only this verified operator/base pair may infer the missing label.
                     const value = price?.currency === 'KZT' ? price.amount : source === 'joinup' && header.base === '8' ? parseDecimal(cell) : null;

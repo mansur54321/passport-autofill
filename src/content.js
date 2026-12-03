@@ -1804,10 +1804,11 @@ if (typeof browser !== 'undefined' && typeof chrome === 'undefined') {
         init: function() { this.convertAllPrices(); },
         convertAllPrices: function() {
             const selectors = '.CLAIMPRICE, .amount_money, .commission_money, .cells.price .content, .PRICE_DETAIL td, .fcontent .content';
-            document.querySelectorAll(selectors).forEach(element => this.convertPriceElement(element));
+            document.querySelectorAll(selectors).forEach(element => this.convertPriceElement(element, selectors));
         },
-        convertPriceElement: function(element) {
-            const price = Utils.parsePrice(originalPriceText(element));
+        convertPriceElement: function(element, selectors) {
+            // Of matched elements nested in each other only the innermost shows the conversion, or one price gets two.
+            const price = !element.querySelector(selectors) && Utils.parsePrice(originalPriceText(element));
             let span = Array.from(element.children).find(child => child.classList.contains('fs-price-kzt'));
             const rate = price && price.currency !== 'KZT' && conversionRate(price.currency);
             if (!price || !Number.isFinite(rate) || rate <= 0) {

@@ -214,6 +214,16 @@ async function scenario() {
         chrome.storage.local.set({ currencyRates: { ...storage.currencyRates, USD: 700, EUR: 800, RUB: 7 } });
         await pause(400);
         check(document.querySelector('.CLAIMPRICE .fs-price-kzt').textContent.includes('840 000'), 'inline converter reacts to rate update');
+        // A price element appears inside the one already converted, with its thousands grouped by a comma.
+        const claim = document.querySelector('.CLAIMPRICE');
+        const amount = Object.assign(document.createElement('span'), { className: 'amount_money', textContent: '1,200 USD' });
+        claim.firstChild.textContent = 'Total: ';
+        claim.insertBefore(amount, claim.querySelector('.fs-price-kzt'));
+        await pause(800);
+        check(claim.querySelectorAll('.fs-price-kzt').length === 1 && !!amount.querySelector('.fs-price-kzt'), 'nested price elements show one conversion');
+        check(amount.querySelector('.fs-price-kzt').textContent.includes('840 000') && document.querySelector('#fs-price-widget .current-price').textContent === '1200 USD', '1,200 USD is twelve hundred');
+        claim.textContent = '1200 USD';
+        await pause(800);
         storage.priceCompare = {
             Fstravel: { price: 1000, currency: 'EUR', timestamp: Date.now() },
             Kompastour: { price: 1100, currency: 'USD', timestamp: Date.now() }
